@@ -196,6 +196,9 @@ class Provider(unittest.TestCase):
             worker.run("scheduled")
             worker.run("scheduled")
             self.assertEqual(fetch.call_count, 1)
+            plex.call.assert_not_called()
+            plex.item.assert_not_called()
+            worker.run("status", 5)
             self.assertEqual(plex.call.call_count, 1)
             self.assertEqual(plex.call.call_args.args[0], "/library/sections/2/all")
             plex.upload.assert_not_called()
@@ -205,6 +208,65 @@ class Provider(unittest.TestCase):
             self.assertEqual(
                 sync.due_at("Finished Airing", "Finished Airing", 10, cfg, 11), 0
             )
+
+    def test_transition(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+            app,
+            "fetch",
+            side_effect=[
+                {"data": anime},
+                {"data": dict(anime, status="Finished Airing")},
+                {"data": dict(anime, status="Finished Airing")},
+            ],
+        ) as fetch, patch.object(app, "get_all_episodes", return_value=episodes):
+            worker = sync.Manager(app, Path(folder), "fake", "", print)
+            plex = worker.plex = Mock()
+            plex.container.return_value = {"machineIdentifier": "server"}
+            plex.rows.return_value = [show]
+            plex.item.return_value = show
+            for when in [1, 3600, 86402, 86403, 86402 + 604801, 9999999]:
+                with patch("sync.time.time", return_value=when):
+                    worker.run("scheduled")
+            self.assertEqual(fetch.call_count, 3)
+            self.assertEqual(plex.call.call_count, 3)
+            self.assertTrue(
+                all(
+                    c.args[0] == "/library/sections/2/all"
+                    for c in plex.call.call_args_list
+                )
+            )
+            plex.upload.assert_not_called()
+
+    def test_batches(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+            app,
+            "fetch",
+            side_effect=[
+                {
+                    "data": dict(mal_id=1),
+                    "included": [dict(mal_id=i) for i in range(2, 26)],
+                },
+                {"data": dict(mal_id=26)},
+            ],
+        ) as fetch:
+            worker = sync.Manager(app, Path(folder), "fake", "", print)
+            self.assertEqual(len(list(worker.batches(list(range(1, 27))))), 26)
+            self.assertEqual(fetch.call_count, 2)
+            self.assertEqual(len(fetch.call_args_list[0].args[1]["ids"].split(",")), 24)
+
+    def test_backup_restore(self):
+        with tempfile.TemporaryDirectory() as folder:
+            worker = sync.Manager(app, Path(folder), "fake", "", print)
+            worker.folder = Path(folder)
+            plex = worker.plex = Mock()
+            plex.rows.return_value = []
+            raw = io.BytesIO()
+            Image.new("RGB", (16, 16), "red").save(raw, "PNG")
+            plex.binary.return_value = raw.getvalue()
+            plex.item.return_value = show
+            worker.backup(dict(show, thumb="/library/metadata/5/thumb/1"))
+            worker.restore(show)
+            plex.upload.assert_called_once_with(5, "thumb", raw.getvalue())
 
     def test_background(self):
         with tempfile.TemporaryDirectory() as folder:

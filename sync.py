@@ -335,7 +335,13 @@ class Manager:
                 pending.discard(mid)
                 previous, due = known.get(mid, (None, None))
                 try:
-                    for key in active[mid]:
+                    # Retire existing completed shows without touching their Plex metadata.
+                    initial_finished = (
+                        previous is None and mal.state(anime) == "Finished Airing"
+                    )
+                    for key in (
+                        [] if initial_finished and action != "status" else active[mid]
+                    ):
                         item = self.verify(key, mid)
                         edits = changes(
                             item, anime, self.cfg, lambda: self.p.get_all_episodes(mid)
@@ -356,6 +362,12 @@ class Manager:
                 except Exception as exc:
                     errors += 1
                     self.report(f"Update failed for MAL {mid} ({type(exc).__name__})")
+            counts = dict(
+                db.execute("SELECT status,COUNT(*) FROM shows GROUP BY status")
+            )
+            self.report(
+                f"History · {sum(counts.values())} tracked · {counts.get('Currently Airing',0)} airing"
+            )
             self.report(
                 f"{action} complete · {len(active)} MAL IDs checked · {count} actions · {errors+len(pending)} errors or missing IDs"
             )
