@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import json
+import metadata as mal
+from collections import OrderedDict
+from werkzeug.exceptions import HTTPException
 import logging
 import threading
 import time
@@ -16,8 +19,8 @@ from flask import Flask, jsonify, request
 from waitress import serve
 
 PROVIDER_ID = "tv.plex.agents.custom.pickledcakes.myanimelist.tv"
-PROVIDER_TITLE = "MyAnimeList via Tenrai (PoC)"
-VERSION = "1.7.4"
+PROVIDER_TITLE = "MyAnimeList via Tenrai"
+VERSION = "1.8.0"
 ROOT_PATH = "/tv"
 
 
@@ -53,12 +56,16 @@ def bool_setting(value: Any, default: bool) -> bool:
     return default
 
 
-CONFIG = load_json_file("config.json", {
-    "port": 4567,
-    "api_base": "https://api.tenrai.org/v1",
-    "request_timeout_seconds": 20,
-})
-SETTINGS = load_json_file("settings.json", {
+CONFIG = load_json_file(
+    "config.json",
+    {
+        "port": 4567,
+        "api_base": "https://api.tenrai.org/v1",
+        "request_timeout_seconds": 20,
+    },
+)
+DEFAULTS = {
+    **mal.DEFAULTS,
     "title_language": "default",
     "voice_actor_language": "Japanese",
     "voice_actor_fallback": True,
@@ -85,33 +92,13 @@ SETTINGS = load_json_file("settings.json", {
     "tenrai_retry_default_seconds": 30,
     "tenrai_retry_forbidden_seconds": 60,
     "tenrai_retry_temporary_403": True,
-})
+}
+SETTINGS = load_json_file("settings.json", DEFAULTS)
 
 API_BASE = str(CONFIG.get("api_base", "https://api.tenrai.org/v1")).rstrip("/")
 TIMEOUT = int(CONFIG.get("request_timeout_seconds", 20))
 PORT = int(CONFIG.get("port", 4567))
-PREFERRED_TITLE = str(SETTINGS.get("title_language", "default"))
-PREFERRED_VOICE_LANGUAGE = str(SETTINGS.get("voice_actor_language", "Japanese"))
-VOICE_ACTOR_FALLBACK = bool_setting(SETTINGS.get("voice_actor_fallback"), True)
-CAST_IMAGE = str(SETTINGS.get("cast_image", "character"))
-INCLUDE_CAST = bool_setting(SETTINGS.get("include_cast"), True)
-INCLUDE_DIRECTORS = bool_setting(SETTINGS.get("include_directors"), True)
-INCLUDE_WRITERS = bool_setting(SETTINGS.get("include_writers"), True)
-INCLUDE_PRODUCERS = bool_setting(SETTINGS.get("include_producers"), True)
-INCLUDE_GENRES = bool_setting(SETTINGS.get("include_genres"), True)
-INCLUDE_THEMES = bool_setting(SETTINGS.get("include_themes"), True)
-INCLUDE_DEMOGRAPHICS = bool_setting(SETTINGS.get("include_demographics"), True)
-INCLUDE_STUDIOS = bool_setting(SETTINGS.get("include_studios"), True)
-EPISODE_TITLE_LANGUAGE = str(SETTINGS.get("episode_title_language", "default")).strip().casefold()
-INCLUDE_EPISODE_SYNOPSES = bool_setting(SETTINGS.get("include_episode_synopses"), True)
-EPISODE_SYNOPSIS_FALLBACK_REQUESTS = bool_setting(
-    SETTINGS.get("episode_synopsis_fallback_requests"), False
-)
-INCLUDE_EPISODE_SCORES = bool_setting(SETTINGS.get("include_episode_scores"), True)
-INCLUDE_ADDITIONAL_PICTURES = bool_setting(SETTINGS.get("include_additional_posters"), True)
-POSTER_AS_SQUARE_ART = bool_setting(SETTINGS.get("poster_as_square_art"), True)
-INCLUDE_BACKGROUND = bool_setting(SETTINGS.get("include_background"), False)
-RATING_SOURCE = str(SETTINGS.get("rating_source", "tmdb")).strip().casefold()
+
 
 def int_setting(value: Any, default: int, minimum: int, maximum: int) -> int:
     try:
@@ -120,25 +107,62 @@ def int_setting(value: Any, default: int, minimum: int, maximum: int) -> int:
         return default
     return max(minimum, min(maximum, parsed))
 
-TENRAI_REQUESTS_PER_SECOND = int_setting(
-    SETTINGS.get("tenrai_requests_per_second"), 3, 1, 4
-)
-TENRAI_REQUESTS_PER_MINUTE = int_setting(
-    SETTINGS.get("tenrai_requests_per_minute"), 90, 1, 120
-)
-TENRAI_RETRY_ATTEMPTS = int_setting(
-    SETTINGS.get("tenrai_retry_attempts"), 3, 0, 10
-)
-TENRAI_RETRY_DEFAULT_SECONDS = int_setting(
-    SETTINGS.get("tenrai_retry_default_seconds"), 30, 1, 300
-)
-TENRAI_RETRY_FORBIDDEN_SECONDS = int_setting(
-    SETTINGS.get("tenrai_retry_forbidden_seconds"), 60, 1, 600
-)
-TENRAI_RETRY_TEMPORARY_403 = bool_setting(
-    SETTINGS.get("tenrai_retry_temporary_403"), True
-)
 
+def apply_settings(values):
+    global SETTINGS, TENRAI_RETRY_TEMPORARY_403, PREFERRED_TITLE, PREFERRED_VOICE_LANGUAGE, VOICE_ACTOR_FALLBACK, CAST_IMAGE, INCLUDE_CAST, INCLUDE_DIRECTORS, INCLUDE_WRITERS, INCLUDE_PRODUCERS, INCLUDE_GENRES, INCLUDE_THEMES, INCLUDE_DEMOGRAPHICS, INCLUDE_STUDIOS, EPISODE_TITLE_LANGUAGE, INCLUDE_EPISODE_SYNOPSES, EPISODE_SYNOPSIS_FALLBACK_REQUESTS, INCLUDE_EPISODE_SCORES, INCLUDE_ADDITIONAL_PICTURES, POSTER_AS_SQUARE_ART, INCLUDE_BACKGROUND, RATING_SOURCE, TENRAI_REQUESTS_PER_SECOND, TENRAI_REQUESTS_PER_MINUTE, TENRAI_RETRY_ATTEMPTS, TENRAI_RETRY_DEFAULT_SECONDS, TENRAI_RETRY_FORBIDDEN_SECONDS
+    SETTINGS = values
+    PREFERRED_TITLE = str(SETTINGS.get("title_language", "default"))
+    PREFERRED_VOICE_LANGUAGE = str(SETTINGS.get("voice_actor_language", "Japanese"))
+    VOICE_ACTOR_FALLBACK = bool_setting(SETTINGS.get("voice_actor_fallback"), True)
+    CAST_IMAGE = str(SETTINGS.get("cast_image", "character"))
+    INCLUDE_CAST = bool_setting(SETTINGS.get("include_cast"), True)
+    INCLUDE_DIRECTORS = bool_setting(SETTINGS.get("include_directors"), True)
+    INCLUDE_WRITERS = bool_setting(SETTINGS.get("include_writers"), True)
+    INCLUDE_PRODUCERS = bool_setting(SETTINGS.get("include_producers"), True)
+    INCLUDE_GENRES = bool_setting(SETTINGS.get("include_genres"), True)
+    INCLUDE_THEMES = bool_setting(SETTINGS.get("include_themes"), True)
+    INCLUDE_DEMOGRAPHICS = bool_setting(SETTINGS.get("include_demographics"), True)
+    INCLUDE_STUDIOS = bool_setting(SETTINGS.get("include_studios"), True)
+    EPISODE_TITLE_LANGUAGE = (
+        str(SETTINGS.get("episode_title_language", "default")).strip().casefold()
+    )
+    INCLUDE_EPISODE_SYNOPSES = bool_setting(
+        SETTINGS.get("include_episode_synopses"), True
+    )
+    EPISODE_SYNOPSIS_FALLBACK_REQUESTS = bool_setting(
+        SETTINGS.get("episode_synopsis_fallback_requests"), False
+    )
+    INCLUDE_EPISODE_SCORES = bool_setting(SETTINGS.get("include_episode_scores"), True)
+    INCLUDE_ADDITIONAL_PICTURES = bool_setting(
+        SETTINGS.get("include_additional_posters"), True
+    )
+    POSTER_AS_SQUARE_ART = bool_setting(SETTINGS.get("poster_as_square_art"), True)
+    INCLUDE_BACKGROUND = bool_setting(SETTINGS.get("include_background"), False)
+    RATING_SOURCE = str(SETTINGS.get("rating_source", "tmdb")).strip().casefold()
+
+    TENRAI_REQUESTS_PER_SECOND = int_setting(
+        SETTINGS.get("tenrai_requests_per_second"), 3, 1, 4
+    )
+    TENRAI_REQUESTS_PER_MINUTE = int_setting(
+        SETTINGS.get("tenrai_requests_per_minute"), 90, 1, 120
+    )
+    TENRAI_RETRY_ATTEMPTS = int_setting(SETTINGS.get("tenrai_retry_attempts"), 3, 0, 10)
+    TENRAI_RETRY_DEFAULT_SECONDS = int_setting(
+        SETTINGS.get("tenrai_retry_default_seconds"), 30, 1, 300
+    )
+    TENRAI_RETRY_FORBIDDEN_SECONDS = int_setting(
+        SETTINGS.get("tenrai_retry_forbidden_seconds"), 60, 1, 600
+    )
+    TENRAI_RETRY_TEMPORARY_403 = bool_setting(
+        SETTINGS.get("tenrai_retry_temporary_403"), True
+    )
+
+    if "TENRAI_RATE_LIMITER" in globals():
+        TENRAI_RATE_LIMITER.per_second = TENRAI_REQUESTS_PER_SECOND
+        TENRAI_RATE_LIMITER.per_minute = TENRAI_REQUESTS_PER_MINUTE
+
+
+apply_settings(SETTINGS)
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(message)s",
@@ -149,6 +173,8 @@ logging.basicConfig(
 )
 log = logging.getLogger("mal-provider")
 app = Flask(__name__)
+
+
 class TenraiRateLimiter:
     """Thread-safe rolling-window limiter shared by every provider request."""
 
@@ -170,9 +196,7 @@ class TenraiRateLimiter:
                 ]
 
                 second_window = [
-                    timestamp
-                    for timestamp in self._timestamps
-                    if now - timestamp < 1.0
+                    timestamp for timestamp in self._timestamps if now - timestamp < 1.0
                 ]
 
                 waits: list[float] = []
@@ -198,7 +222,26 @@ TENRAI_RATE_LIMITER = TenraiRateLimiter(
 
 session = requests.Session()
 session.headers.update({"User-Agent": f"MAL-Plex-Provider/{VERSION}"})
-EPISODE_DETAIL_CACHE: dict[tuple[int, int], dict[str, Any]] = {}
+CACHE = OrderedDict()
+CACHE_LOCK = threading.Lock()
+FETCH_LOCKS = [threading.Lock() for _ in range(32)]
+
+
+def api_get(path, params=None):
+    key = (path, tuple(sorted((params or {}).items())))
+    with FETCH_LOCKS[hash(key) % 32]:
+        with CACHE_LOCK:
+            hit = CACHE.get(key)
+            if hit and time.monotonic() < hit[0]:
+                return hit[1]
+        payload = fetch(path, params)
+        if payload.get("data"):
+            with CACHE_LOCK:
+                CACHE[key] = (time.monotonic() + 600, payload)
+                CACHE.move_to_end(key)
+                while len(CACHE) > 512:
+                    CACHE.popitem(last=False)
+        return payload
 
 
 class ProviderError(RuntimeError):
@@ -256,7 +299,9 @@ def is_temporary_forbidden(response: requests.Response) -> bool:
     return any(marker in preview for marker in markers)
 
 
-def api_get(path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+def fetch(
+    path: str, params: dict[str, Any] | None = None, server_key=None
+) -> dict[str, Any]:
     url = f"{API_BASE}{path}"
     last_error: Exception | None = None
 
@@ -265,13 +310,19 @@ def api_get(path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
 
         try:
             log.info("Tenrai GET %s", url)
-            response = session.get(url, params=params, timeout=30)
+            response = session.get(
+                url,
+                params=params,
+                timeout=TIMEOUT,
+                headers={"X-Server-Key": server_key} if server_key else {},
+                allow_redirects=False,
+            )
         except requests.RequestException as exc:
             last_error = exc
             if attempt >= TENRAI_RETRY_ATTEMPTS:
                 raise ProviderError(f"Tenrai request failed: {exc}") from exc
 
-            delay = min(2 ** attempt, 10)
+            delay = min(2**attempt, 10)
             log.warning(
                 "Tenrai connection error; retrying in %s second(s) (%s/%s): %s",
                 delay,
@@ -282,7 +333,10 @@ def api_get(path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
             time.sleep(delay)
             continue
 
-        log.info("Tenrai status %s for %s", response.status_code, response.url)
+        log.info("Tenrai status %s for %s", response.status_code, path)
+        panel.api_log.appendleft(
+            time.strftime("%H:%M:%S  ") + f"Tenrai {response.status_code} {path}"
+        )
 
         if response.status_code == 429:
             retry_after = retry_after_seconds(
@@ -414,7 +468,12 @@ def title_for(anime: dict[str, Any]) -> str:
                     and item.get("title")
                 ):
                     return str(item["title"])
-    return str(anime.get("title") or anime.get("title_english") or anime.get("title_japanese") or "Unknown")
+    return str(
+        anime.get("title")
+        or anime.get("title_english")
+        or anime.get("title_japanese")
+        or "Unknown"
+    )
 
 
 def original_japanese_title(anime: dict[str, Any]) -> str | None:
@@ -450,16 +509,27 @@ def episode_title_for(episode: dict[str, Any], number: int) -> str:
 
 
 def rating_image() -> str:
-    return "imdb://image.rating" if RATING_SOURCE == "imdb" else "themoviedb://image.rating"
+    return (
+        "imdb://image.rating"
+        if RATING_SOURCE == "imdb"
+        else "themoviedb://image.rating"
+    )
 
 
-def aired_date(anime: dict[str, Any]) -> str:
+def aired_date(anime: dict[str, Any]) -> str | None:
     aired = anime.get("aired")
     if isinstance(aired, dict):
         value = parse_date(aired.get("from"))
         if value:
             return value
-    return f"{int(anime.get('year') or 1900):04d}-01-01"
+    year = (
+        anime.get("year") or ((aired.get("prop") or {}).get("from") or {}).get("year")
+        if isinstance(aired, dict)
+        else anime.get("year")
+    )
+    if isinstance(year, int) and 1 <= year <= 9999:
+        return f"{year:04d}-01-01"
+    return None
 
 
 def image_url(anime: dict[str, Any]) -> str | None:
@@ -473,11 +543,7 @@ def image_url(anime: dict[str, Any]) -> str | None:
 
 
 def duration_ms(anime: dict[str, Any]) -> int | None:
-    duration = anime.get("duration")
-    if not duration:
-        return None
-    match = re.search(r"(\d+)\s*min", str(duration), re.I)
-    return int(match.group(1)) * 60_000 if match else None
+    return mal.runtime(anime.get("duration"))
 
 
 def mal_id_from_text(*values: Any) -> int | None:
@@ -522,7 +588,9 @@ def guid_for(key: str) -> str:
     return f"{PROVIDER_ID}://{kind}/{key}"
 
 
-def metadata_container(items: list[dict[str, Any]], offset: int = 0, total: int | None = None):
+def metadata_container(
+    items: list[dict[str, Any]], offset: int = 0, total: int | None = None
+):
     return {
         "MediaContainer": {
             "offset": offset,
@@ -534,7 +602,9 @@ def metadata_container(items: list[dict[str, Any]], offset: int = 0, total: int 
     }
 
 
-def show_metadata(anime: dict[str, Any], include_children: bool = False, include_credits: bool = False) -> dict[str, Any]:
+def show_metadata(
+    anime: dict[str, Any], include_children: bool = False, include_credits: bool = False
+) -> dict[str, Any]:
     mal_id = int(anime["mal_id"])
     title = title_for(anime)
     release = aired_date(anime)
@@ -550,25 +620,75 @@ def show_metadata(anime: dict[str, Any], include_children: bool = False, include
         "title": title,
         "originalTitle": original_japanese_title(anime),
         "originallyAvailableAt": release,
-        "year": int(release[:4]),
+        "year": int(release[:4]) if release else None,
         "summary": anime.get("synopsis") or "",
         "contentRating": anime.get("rating") or None,
-        "studio": (", ".join(x.get("name") for x in anime.get("studios", []) if isinstance(x, dict) and x.get("name")) or None) if INCLUDE_STUDIOS else None,
+        "studio": (
+            (
+                ", ".join(
+                    x.get("name")
+                    for x in anime.get("studios", [])
+                    if isinstance(x, dict) and x.get("name")
+                )
+                or None
+            )
+            if INCLUDE_STUDIOS
+            else None
+        ),
         "duration": duration_ms(anime),
         "thumb": poster,
         "Image": (
             ([{"alt": title, "type": "coverPoster", "url": poster}] if poster else [])
-            + ([{"alt": title, "type": "backgroundSquare", "url": square_art}] if square_art else [])
+            + (
+                [{"alt": title, "type": "backgroundSquare", "url": square_art}]
+                if square_art
+                else []
+            )
         ),
         "Genre": [
             {"tag": x["name"]}
-            for group, enabled in (("genres", INCLUDE_GENRES), ("themes", INCLUDE_THEMES), ("demographics", INCLUDE_DEMOGRAPHICS))
+            for group, enabled in (
+                ("genres", INCLUDE_GENRES),
+                ("themes", INCLUDE_THEMES),
+                ("demographics", INCLUDE_DEMOGRAPHICS),
+            )
             if enabled
             for x in anime.get(group, [])
             if isinstance(x, dict) and x.get("name")
         ],
         "Guid": [{"id": f"myanimelist://{mal_id}"}],
     }
+    item["Genre"].extend(
+        {"tag": t}
+        for t in mal.tags(anime, SETTINGS)
+        if t not in {g["tag"] for g in item["Genre"]}
+    )
+    if include_credits:
+        try:
+            header = mal.progress(anime, SETTINGS, lambda: get_all_episodes(mal_id))
+            item["summary"] = mal.summary(item["summary"], header)
+        except ProviderError:
+            log.warning("Airing count unavailable for %s", mal_id)
+        if SETTINGS["related_shows"]:
+            recs = safe_data_list(f"/anime/{mal_id}/recommendations")
+            related = [
+                r.get("entry", {})
+                for r in sorted(recs, key=lambda r: r.get("votes") or 0, reverse=True)
+            ]
+            rels = safe_data_list(f"/anime/{mal_id}/relations")
+            family = [
+                e for r in rels for e in r.get("entry", []) if e.get("type") == "anime"
+            ]
+            item["Similar"] = list(
+                {
+                    e["mal_id"]: {
+                        "guid": guid_for(show_key(e["mal_id"])),
+                        "tag": e.get("name") or e.get("title"),
+                    }
+                    for e in family + related
+                    if e.get("mal_id")
+                }.values()
+            )[:15]
     score = anime.get("score")
     if score is not None:
         try:
@@ -590,7 +710,9 @@ def show_metadata(anime: dict[str, Any], include_children: bool = False, include
                 }
             ]
 
-    if include_credits and (INCLUDE_CAST or INCLUDE_DIRECTORS or INCLUDE_WRITERS or INCLUDE_PRODUCERS):
+    if include_credits and (
+        INCLUDE_CAST or INCLUDE_DIRECTORS or INCLUDE_WRITERS or INCLUDE_PRODUCERS
+    ):
         credits = get_show_credits(mal_id)
         enabled_fields = {
             "Role": INCLUDE_CAST,
@@ -604,10 +726,12 @@ def show_metadata(anime: dict[str, Any], include_children: bool = False, include
     if include_children:
         season = season_metadata(anime, 1, include_children=False)
         item["Children"] = {"size": 1, "Metadata": [season]}
-    return item
+    return {k: v for k, v in item.items() if v is not None}
 
 
-def season_metadata(anime: dict[str, Any], season: int = 1, include_children: bool = False) -> dict[str, Any]:
+def season_metadata(
+    anime: dict[str, Any], season: int = 1, include_children: bool = False
+) -> dict[str, Any]:
     mal_id = int(anime["mal_id"])
     title = title_for(anime)
     release = aired_date(anime)
@@ -620,7 +744,7 @@ def season_metadata(anime: dict[str, Any], season: int = 1, include_children: bo
         "title": f"Season {season}",
         "index": season,
         "originallyAvailableAt": release,
-        "year": int(release[:4]),
+        "year": int(release[:4]) if release else None,
         "thumb": poster,
         "parentRatingKey": show_key(mal_id),
         "parentKey": f"/library/metadata/{show_key(mal_id)}",
@@ -631,34 +755,36 @@ def season_metadata(anime: dict[str, Any], season: int = 1, include_children: bo
     }
     if include_children:
         episodes = get_all_episodes(mal_id)
-        item["Children"] = {"size": len(episodes), "Metadata": [episode_metadata(anime, ep, fetch_synopsis=True) for ep in episodes]}
+        item["Children"] = {
+            "size": len(episodes),
+            "Metadata": [
+                episode_metadata(anime, ep, fetch_synopsis=True) for ep in episodes
+            ],
+        }
     return {k: v for k, v in item.items() if v is not None}
 
 
-def get_episode_detail(mal_id: int, number: int) -> dict[str, Any]:
-    """Fetch and cache one MAL episode record.
+def get_episode_detail(mal_id, number):
+    params = {"include": "characters,staff"} if SETTINGS["episode_credits"] else None
+    return first_data(api_get(f"/anime/{mal_id}/episodes/{number}", params))
 
-    Tenrai normally includes synopsis, score and multilingual titles in the
-    paginated episode response. This endpoint is retained only as an optional
-    compatibility fallback for incomplete records.
-    """
-    cache_key = (mal_id, number)
-    if cache_key in EPISODE_DETAIL_CACHE:
-        return EPISODE_DETAIL_CACHE[cache_key]
 
+def single_episode(mal_id, number):
+    if not SETTINGS["episode_credits"]:
+        with CACHE_LOCK:
+            hit = CACHE.get(
+                (f"/anime/{mal_id}/episodes", (("page", (number - 1) // 100 + 1),))
+            )
+        if hit and time.monotonic() < hit[0]:
+            for row in data_list(hit[1]):
+                if row.get("mal_id") == number:
+                    return row
     try:
-        detail = first_data(api_get(f"/anime/{mal_id}/episodes/{number}"))
+        return get_episode_detail(mal_id, number)
     except ProviderError as exc:
-        log.warning(
-            "Optional episode synopsis request failed for MAL %s episode %s: %s",
-            mal_id,
-            number,
-            exc,
-        )
-        detail = {}
-
-    EPISODE_DETAIL_CACHE[cache_key] = detail
-    return detail
+        if "HTTP 404" not in str(exc):
+            raise
+        return {"mal_id": number, "title": f"Episode {number}"}
 
 
 def episode_metadata(
@@ -674,21 +800,26 @@ def episode_metadata(
 
     synopsis = episode.get("synopsis") or episode.get("summary") or ""
     if (
-        INCLUDE_EPISODE_SYNOPSES
-        and EPISODE_SYNOPSIS_FALLBACK_REQUESTS
+        number > 0
         and fetch_synopsis
-        and not synopsis
-        and number > 0
+        and (
+            (SETTINGS["episode_credits"] and "staff" not in episode)
+            or (
+                INCLUDE_EPISODE_SYNOPSES
+                and EPISODE_SYNOPSIS_FALLBACK_REQUESTS
+                and not synopsis
+            )
+        )
     ):
-        detail = get_episode_detail(mal_id, number)
-        synopsis = detail.get("synopsis") or detail.get("summary") or ""
-        # Individual episode records may contain a better title/date as well.
-        if detail:
+        try:
+            detail = get_episode_detail(mal_id, number)
             episode = {**episode, **detail}
-        detail_date = parse_date(detail.get("aired"))
-        if detail_date:
-            date = detail_date
-
+            synopsis = detail.get("synopsis") or synopsis
+            date = parse_date(detail.get("aired")) or date
+        except ProviderError:
+            log.warning("Optional detail missing for %s/%s", mal_id, number)
+    if not INCLUDE_EPISODE_SYNOPSES:
+        synopsis = ""
     item = {
         "ratingKey": episode_key(mal_id, number, season),
         "key": f"/library/metadata/{episode_key(mal_id, number, season)}",
@@ -699,7 +830,7 @@ def episode_metadata(
         "summary": synopsis,
         "index": number,
         "originallyAvailableAt": date,
-        "year": int(date[:4]),
+        "year": int(date[:4]) if date else None,
         "parentRatingKey": season_key(mal_id, season),
         "parentKey": f"/library/metadata/{season_key(mal_id, season)}",
         "parentGuid": guid_for(season_key(mal_id, season)),
@@ -711,6 +842,34 @@ def episode_metadata(
         "grandparentType": "show",
         "grandparentTitle": show_title,
     }
+    item["parentIndex"] = season
+    item["duration"] = mal.runtime(
+        episode.get("duration"), SETTINGS["episode_duration_unit"]
+    )
+    flags = [
+        k.title()
+        for k in ("filler", "recap")
+        if SETTINGS["mark_" + k] and episode.get(k)
+    ]
+    if flags:
+        item["title"] = "[" + " / ".join(flags) + "] " + item["title"]
+    if SETTINGS["include_episode_images"] and (url := image_url(episode)):
+        item["thumb"] = url
+        item["Image"] = [{"type": "snapshot", "url": url, "alt": item["title"]}]
+    if SETTINGS["episode_credits"]:
+        item.update(
+            {
+                k: v
+                for k, v in get_show_credits(mal_id, episode).items()
+                if v
+                and {
+                    "Role": INCLUDE_CAST,
+                    "Director": INCLUDE_DIRECTORS,
+                    "Writer": INCLUDE_WRITERS,
+                    "Producer": INCLUDE_PRODUCERS,
+                }[k]
+            }
+        )
     raw_episode_score = episode.get("score")
     if INCLUDE_EPISODE_SCORES and raw_episode_score is not None:
         try:
@@ -718,11 +877,13 @@ def episode_metadata(
             # MAL episode votes are presented on a five-point scale. Plex
             # audience ratings are sent on a ten-point scale for consistency.
             if 0.0 <= score_value <= 5.0:
-                item["Rating"] = [{
-                    "image": rating_image(),
-                    "type": "audience",
-                    "value": round(score_value * 2.0, 1),
-                }]
+                item["Rating"] = [
+                    {
+                        "image": rating_image(),
+                        "type": "audience",
+                        "value": round(score_value * 2.0, 1),
+                    }
+                ]
             else:
                 log.warning(
                     "Ignoring unexpected episode score scale for MAL %s episode %s: %s",
@@ -745,11 +906,15 @@ def get_anime(mal_id: int) -> dict[str, Any]:
     return first_data(api_get(f"/anime/{mal_id}"))
 
 
-def search_anime(title: str) -> list[dict[str, Any]]:
-    return data_list(api_get("/anime", {"q": title, "limit": 10}))
+def search_anime(title, year=None):
+    params = {"q": title[:300], "limit": 10}
+    results = data_list(api_get("/anime", params))
+    if not results and SETTINGS["unapproved_fallback"]:
+        results = data_list(api_get("/anime", {**params, "unapproved": "only"}))
+    return sorted(results, key=lambda a: mal.rank(a, title, year), reverse=True)
 
 
-def get_all_episodes(mal_id: int, max_pages: int = 20) -> list[dict[str, Any]]:
+def get_all_episodes(mal_id: int, max_pages: int = 200) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for page in range(1, max_pages + 1):
         payload = api_get(f"/anime/{mal_id}/episodes", {"page": page})
@@ -757,6 +922,8 @@ def get_all_episodes(mal_id: int, max_pages: int = 20) -> list[dict[str, Any]]:
         pagination = payload.get("pagination") or {}
         if not isinstance(pagination, dict) or not pagination.get("has_next_page"):
             break
+    else:
+        raise ProviderError("Episode pagination limit reached")
     return out
 
 
@@ -820,7 +987,7 @@ def unique_people(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return result
 
 
-def get_show_credits(mal_id: int) -> dict[str, list[dict[str, Any]]]:
+def get_show_credits(mal_id: int, episode=None) -> dict[str, list[dict[str, Any]]]:
     roles: list[dict[str, Any]] = []
     directors: list[dict[str, Any]] = []
     writers: list[dict[str, Any]] = []
@@ -829,7 +996,22 @@ def get_show_credits(mal_id: int) -> dict[str, list[dict[str, Any]]]:
     # MAL lists voice performers per character and language. Prefer exactly one
     # Japanese performer for each character. If none exists, use the first
     # performer MAL supplies as a fallback.
-    for entry in safe_data_list(f"/anime/{mal_id}/characters"):
+    cast = (
+        (
+            episode.get("characters") or []
+            if episode is not None
+            else safe_data_list(f"/anime/{mal_id}/characters")
+        )
+        if INCLUDE_CAST
+        else []
+    )
+    if SETTINGS["cast_mode"] == "main_first":
+        cast = sorted(cast, key=lambda c: c.get("role") != "Main")
+    for entry in cast:
+        if SETTINGS["cast_mode"] == "main" and entry.get("role") != "Main":
+            continue
+        if (entry.get("favorites") or 0) < SETTINGS["min_favorites"]:
+            continue
         character = entry.get("character")
         if not isinstance(character, dict):
             continue
@@ -837,11 +1019,20 @@ def get_show_credits(mal_id: int) -> dict[str, list[dict[str, Any]]]:
         voice_actors = entry.get("voice_actors")
         if not isinstance(voice_actors, list) or not voice_actors:
             continue
-        valid = [x for x in voice_actors if isinstance(x, dict) and isinstance(x.get("person"), dict)]
+        valid = [
+            x
+            for x in voice_actors
+            if isinstance(x, dict) and isinstance(x.get("person"), dict)
+        ]
         if not valid:
             continue
         chosen = next(
-            (x for x in valid if str(x.get("language") or "").casefold() == PREFERRED_VOICE_LANGUAGE.casefold()),
+            (
+                x
+                for x in valid
+                if str(x.get("language") or "").casefold()
+                == PREFERRED_VOICE_LANGUAGE.casefold()
+            ),
             None,
         )
         if chosen is None:
@@ -864,7 +1055,16 @@ def get_show_credits(mal_id: int) -> dict[str, list[dict[str, Any]]]:
         roles.append(role_item)
 
     # MAL's staff endpoint supplies people plus one or more production positions.
-    for entry in safe_data_list(f"/anime/{mal_id}/staff"):
+    staff = (
+        (
+            episode.get("staff") or []
+            if episode is not None
+            else safe_data_list(f"/anime/{mal_id}/staff")
+        )
+        if INCLUDE_DIRECTORS or INCLUDE_WRITERS or INCLUDE_PRODUCERS
+        else []
+    )
+    for entry in staff:
         person = entry.get("person")
         if not isinstance(person, dict):
             continue
@@ -881,7 +1081,18 @@ def get_show_credits(mal_id: int) -> dict[str, list[dict[str, Any]]]:
         normalized = [str(x).strip().casefold() for x in positions if x]
         if any("director" in x for x in normalized):
             directors.append(base.copy())
-        if any(any(term in x for term in ("script", "screenplay", "series composition", "original creator")) for x in normalized):
+        if any(
+            any(
+                term in x
+                for term in (
+                    "script",
+                    "screenplay",
+                    "series composition",
+                    "original creator",
+                )
+            )
+            for x in normalized
+        ):
             writers.append(base.copy())
         if any("producer" in x for x in normalized):
             producers.append(base.copy())
@@ -904,53 +1115,84 @@ def parse_key(key: str) -> tuple[str, int, int | None, int | None]:
         m = re.match(pattern, key)
         if m:
             nums = [int(v) for v in m.groups()]
-            return kind, nums[0], nums[1] if len(nums) > 1 else None, nums[2] if len(nums) > 2 else None
+            return (
+                kind,
+                nums[0],
+                nums[1] if len(nums) > 1 else None,
+                nums[2] if len(nums) > 2 else None,
+            )
     raise ProviderError(f"Unknown rating key: {key}")
 
 
 @app.errorhandler(ProviderError)
 def handle_provider_error(exc: ProviderError):
     message = str(exc)
-    status = 503 if (
-        "rate limit" in message.casefold()
-        or "temporarily refused" in message.casefold()
-        or "request failed" in message.casefold()
-    ) else 502
+    status = (
+        503
+        if (
+            "rate limit" in message.casefold()
+            or "temporarily refused" in message.casefold()
+            or "request failed" in message.casefold()
+        )
+        else 502
+    )
+    if "HTTP 404" in message or message.startswith("Unknown rating key"):
+        status = 404
+    if re.search(r"HTTP 5\d\d", message):
+        status = 503
     log.warning("Provider error returned to Plex as HTTP %s: %s", status, message)
     return jsonify({"error": message}), status
 
 
 @app.before_request
 def log_request() -> None:
-    log.info("%s %s body=%s", request.method, request.full_path, request.get_json(silent=True))
+    if not request.path.startswith("/admin"):
+        log.info("%s %s", request.method, request.path)
+
 
 @app.after_request
 def log_response(response):
-    log.info("%s %s -> %s", request.method, request.path, response.status_code)
+    if request.path.startswith("/tv"):
+        panel.api_log.appendleft(
+            time.strftime("%H:%M:%S  ")
+            + f"Plex {response.status_code} {request.path[:160]}"
+        )
+    if not request.path.startswith("/admin"):
+        log.info("%s %s -> %s", request.method, request.path, response.status_code)
     return response
 
 
 @app.get("/health")
 def health():
-    return jsonify({"status": "ok", "provider": PROVIDER_TITLE, "api_base": API_BASE, "time": datetime.now(timezone.utc).isoformat()})
+    return jsonify(
+        {
+            "status": "ok",
+            "version": VERSION,
+            "provider": PROVIDER_TITLE,
+            "api_base": API_BASE,
+            "time": datetime.now(timezone.utc).isoformat(),
+        }
+    )
 
 
 @app.get("/")
 @app.get(ROOT_PATH)
 def provider_info():
     types = [{"type": t, "Scheme": [{"scheme": PROVIDER_ID}]} for t in (2, 3, 4)]
-    return jsonify({
-        "MediaProvider": {
-            "identifier": PROVIDER_ID,
-            "title": PROVIDER_TITLE,
-            "version": VERSION,
-            "Types": types,
-            "Feature": [
-                {"type": "metadata", "key": "/library/metadata"},
-                {"type": "match", "key": "/library/metadata/matches"},
-            ],
+    return jsonify(
+        {
+            "MediaProvider": {
+                "identifier": PROVIDER_ID,
+                "title": PROVIDER_TITLE,
+                "version": VERSION,
+                "Types": types,
+                "Feature": [
+                    {"type": "metadata", "key": "/library/metadata"},
+                    {"type": "match", "key": "/library/metadata/matches"},
+                ],
+            }
         }
-    })
+    )
 
 
 @app.post("/library/metadata/matches")
@@ -960,7 +1202,13 @@ def matches():
     body = request.get_json(force=True) or {}
     media_type = int(body.get("type", 0))
     include_children = bool(int(body.get("includeChildren", 0) or 0))
-    explicit_id = mal_id_from_text(body.get("guid"), body.get("title"), body.get("parentTitle"), body.get("grandparentTitle"), body.get("filename"))
+    explicit_id = mal_id_from_text(
+        body.get("guid"),
+        body.get("title"),
+        body.get("parentTitle"),
+        body.get("grandparentTitle"),
+        body.get("filename"),
+    )
 
     if media_type == 2:
         if explicit_id:
@@ -969,15 +1217,18 @@ def matches():
             title = str(body.get("title") or "").strip()
             if not title:
                 return jsonify(metadata_container([]))
-            results = search_anime(title)
-        items = [show_metadata(x, include_children) for x in results[: (10 if body.get("manual") else 1)]]
+            results = search_anime(title, body.get("year"))
+        items = [
+            show_metadata(x, include_children)
+            for x in results[: (10 if body.get("manual") else 1)]
+        ]
         return jsonify(metadata_container(items))
 
     title = str(body.get("parentTitle") or body.get("grandparentTitle") or "").strip()
     if explicit_id:
         anime = get_anime(explicit_id)
     elif title:
-        found = search_anime(title)
+        found = search_anime(title, body.get("year"))
         if not found:
             return jsonify(metadata_container([]))
         anime = found[0]
@@ -986,13 +1237,18 @@ def matches():
 
     if media_type == 3:
         season = int(body.get("index") or 1)
-        return jsonify(metadata_container([season_metadata(anime, season, include_children)]))
+        return jsonify(
+            metadata_container([season_metadata(anime, season, include_children)])
+        )
     if media_type == 4:
         season = int(body.get("parentIndex") or 1)
         number = int(body.get("index") or 0)
-        episodes = get_all_episodes(int(anime["mal_id"]))
-        episode = next((x for x in episodes if int(x.get("mal_id") or 0) == number), {"mal_id": number, "title": f"Episode {number}"})
-        return jsonify(metadata_container([episode_metadata(anime, episode, season, fetch_synopsis=True)]))
+        episode = single_episode(int(anime["mal_id"]), number)
+        return jsonify(
+            metadata_container(
+                [episode_metadata(anime, episode, season, fetch_synopsis=True)]
+            )
+        )
     return jsonify(metadata_container([]))
 
 
@@ -1009,13 +1265,12 @@ def metadata(rating_key: str):
         elif kind == "season":
             item = season_metadata(anime, season or 1, include_children)
         else:
-            eps = get_all_episodes(mal_id)
-            ep = next((x for x in eps if int(x.get("mal_id") or 0) == int(episode or 0)), {"mal_id": episode or 0, "title": f"Episode {episode}"})
+            ep = single_episode(mal_id, episode)
             item = episode_metadata(anime, ep, season or 1, fetch_synopsis=True)
         return jsonify(metadata_container([item]))
     except ProviderError as exc:
         log.exception("Metadata failed")
-        return jsonify({"error": str(exc)}), 404
+        return handle_provider_error(exc)
 
 
 @app.get("/library/metadata/<rating_key>/children")
@@ -1028,14 +1283,29 @@ def children(rating_key: str):
         if kind == "show":
             items = [season_metadata(anime, 1, False)]
         elif kind == "season":
-            items = [episode_metadata(anime, ep, season or 1, fetch_synopsis=True) for ep in get_all_episodes(mal_id)]
+            items = [
+                episode_metadata(anime, ep, season or 1, fetch_synopsis=True)
+                for ep in get_all_episodes(mal_id)
+            ]
         else:
             items = []
-        start = int(request.args.get("X-Plex-Container-Start", request.headers.get("X-Plex-Container-Start", 0)))
-        size = int(request.args.get("X-Plex-Container-Size", request.headers.get("X-Plex-Container-Size", 20)))
-        return jsonify(metadata_container(items[start:start + size], start, len(items)))
+        start = int(
+            request.args.get(
+                "X-Plex-Container-Start",
+                request.headers.get("X-Plex-Container-Start", 0),
+            )
+        )
+        size = int(
+            request.args.get(
+                "X-Plex-Container-Size",
+                request.headers.get("X-Plex-Container-Size", 20),
+            )
+        )
+        return jsonify(
+            metadata_container(items[start : start + size], start, len(items))
+        )
     except ProviderError as exc:
-        return jsonify({"error": str(exc)}), 404
+        return handle_provider_error(exc)
 
 
 @app.get("/library/metadata/<rating_key>/grandchildren")
@@ -1047,12 +1317,27 @@ def grandchildren(rating_key: str):
         if kind != "show":
             return jsonify(metadata_container([]))
         anime = get_anime(mal_id)
-        items = [episode_metadata(anime, ep, 1, fetch_synopsis=True) for ep in get_all_episodes(mal_id)]
-        start = int(request.args.get("X-Plex-Container-Start", request.headers.get("X-Plex-Container-Start", 0)))
-        size = int(request.args.get("X-Plex-Container-Size", request.headers.get("X-Plex-Container-Size", 20)))
-        return jsonify(metadata_container(items[start:start + size], start, len(items)))
+        items = [
+            episode_metadata(anime, ep, 1, fetch_synopsis=True)
+            for ep in get_all_episodes(mal_id)
+        ]
+        start = int(
+            request.args.get(
+                "X-Plex-Container-Start",
+                request.headers.get("X-Plex-Container-Start", 0),
+            )
+        )
+        size = int(
+            request.args.get(
+                "X-Plex-Container-Size",
+                request.headers.get("X-Plex-Container-Size", 20),
+            )
+        )
+        return jsonify(
+            metadata_container(items[start : start + size], start, len(items))
+        )
     except ProviderError as exc:
-        return jsonify({"error": str(exc)}), 404
+        return handle_provider_error(exc)
 
 
 @app.get("/library/metadata/<rating_key>/extras")
@@ -1069,7 +1354,27 @@ def extras(rating_key: str):
 @app.get(f"{ROOT_PATH}/library/metadata/<rating_key>/images")
 def images(rating_key: str):
     try:
-        _, mal_id, _, _ = parse_key(rating_key)
+        kind, mal_id, _, number = parse_key(rating_key)
+        if kind == "episode":
+            url = (
+                image_url(single_episode(mal_id, number))
+                if SETTINGS["include_episode_images"]
+                else None
+            )
+            choices = (
+                [{"type": "snapshot", "url": url, "alt": f"Episode {number}"}]
+                if url
+                else []
+            )
+            return jsonify(
+                MediaContainer=dict(
+                    offset=0,
+                    size=len(choices),
+                    totalSize=len(choices),
+                    identifier=PROVIDER_ID,
+                    Image=choices,
+                )
+            )
         anime = get_anime(mal_id)
         poster = image_url(anime)
         title = title_for(anime)
@@ -1096,37 +1401,75 @@ def images(rating_key: str):
 
         # The artwork picker expects Image directly under MediaContainer.
         # Provider image type "backgroundSquare" is serialized by PMS as squareArt.
-        return jsonify({
-            "MediaContainer": {
-                "offset": 0,
-                "totalSize": len(images_out),
-                "identifier": PROVIDER_ID,
-                "size": len(images_out),
-                "Image": images_out,
+        return jsonify(
+            {
+                "MediaContainer": {
+                    "offset": 0,
+                    "totalSize": len(images_out),
+                    "identifier": PROVIDER_ID,
+                    "size": len(images_out),
+                    "Image": images_out,
+                }
             }
-        })
+        )
     except ProviderError as exc:
-        return jsonify({"error": str(exc)}), 404
+        return handle_provider_error(exc)
 
 
 @app.errorhandler(Exception)
 def unhandled(exc: Exception):
+    if isinstance(exc, HTTPException):
+        return exc
     log.exception("Unhandled error")
-    return jsonify({"error": str(exc)}), 500
+    return jsonify({"error": "Internal provider error"}), 500
 
+
+from control import Control
+
+panel = Control(sys.modules[__name__])
 
 if __name__ == "__main__":
+    panel.start()
     log.info("Starting %s v%s", PROVIDER_TITLE, VERSION)
     log.info("Provider URL for Plex: http://127.0.0.1:%d%s", PORT, ROOT_PATH)
     log.info("Health check: http://127.0.0.1:%d/health", PORT)
     log.info("Loaded user settings from: %s", app_dir() / "settings.json")
-    log.info("Title: %s | Voice actors: %s | Fallback: %s | Cast image: %s", PREFERRED_TITLE, PREFERRED_VOICE_LANGUAGE, VOICE_ACTOR_FALLBACK, CAST_IMAGE)
-    log.info("Cast=%s Directors=%s Writers=%s Producers=%s", INCLUDE_CAST, INCLUDE_DIRECTORS, INCLUDE_WRITERS, INCLUDE_PRODUCERS)
-    log.info("Genres=%s Themes=%s Demographics=%s Studios=%s", INCLUDE_GENRES, INCLUDE_THEMES, INCLUDE_DEMOGRAPHICS, INCLUDE_STUDIOS)
-    log.info("Episode titles=%s | Synopses=%s | Fallback requests=%s | Scores=%s", EPISODE_TITLE_LANGUAGE, INCLUDE_EPISODE_SYNOPSES, EPISODE_SYNOPSIS_FALLBACK_REQUESTS, INCLUDE_EPISODE_SCORES)
+    log.info(
+        "Title: %s | Voice actors: %s | Fallback: %s | Cast image: %s",
+        PREFERRED_TITLE,
+        PREFERRED_VOICE_LANGUAGE,
+        VOICE_ACTOR_FALLBACK,
+        CAST_IMAGE,
+    )
+    log.info(
+        "Cast=%s Directors=%s Writers=%s Producers=%s",
+        INCLUDE_CAST,
+        INCLUDE_DIRECTORS,
+        INCLUDE_WRITERS,
+        INCLUDE_PRODUCERS,
+    )
+    log.info(
+        "Genres=%s Themes=%s Demographics=%s Studios=%s",
+        INCLUDE_GENRES,
+        INCLUDE_THEMES,
+        INCLUDE_DEMOGRAPHICS,
+        INCLUDE_STUDIOS,
+    )
+    log.info(
+        "Episode titles=%s | Synopses=%s | Fallback requests=%s | Scores=%s",
+        EPISODE_TITLE_LANGUAGE,
+        INCLUDE_EPISODE_SYNOPSES,
+        EPISODE_SYNOPSIS_FALLBACK_REQUESTS,
+        INCLUDE_EPISODE_SCORES,
+    )
     log.info("Additional posters=%s", INCLUDE_ADDITIONAL_PICTURES)
     log.info("Rating source=%s", RATING_SOURCE)
-    log.info("Square art from poster=%s | Background=%s | Rating badge=%s", POSTER_AS_SQUARE_ART, INCLUDE_BACKGROUND, RATING_SOURCE)
+    log.info(
+        "Square art from poster=%s | Background=%s | Rating badge=%s",
+        POSTER_AS_SQUARE_ART,
+        INCLUDE_BACKGROUND,
+        RATING_SOURCE,
+    )
     log.info(
         "Tenrai client limits=%s/sec, %s/min | retries=%s | "
         "429 default wait=%ss | temporary 403 retry=%s (%ss)",

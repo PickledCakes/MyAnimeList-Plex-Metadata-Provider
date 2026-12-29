@@ -8,10 +8,15 @@ if not exist .venv\Scripts\python.exe (
 )
 .venv\Scripts\python.exe -m pip install --upgrade pyinstaller
 if errorlevel 1 goto :fail
-.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onefile --name MALPlexProvider --collect-all flask --collect-all waitress app.py
+.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onefile --name MALPlexProvider --collect-all flask --collect-all waitress --collect-all imageio_ffmpeg --collect-all tzdata --add-data "panel.html;." app.py
 if errorlevel 1 goto :fail
 copy /Y config.json dist\config.json >nul
-copy /Y settings.json dist\settings.json >nul
+copy /Y OPEN_CONTROL_PANEL.bat dist\ >nul
+copy /Y INSTALL_AND_START.bat dist\ >nul
+copy /Y START_PROVIDER_TASK.bat dist\ >nul
+copy /Y STOP_PROVIDER_TASK.bat dist\ >nul
+copy /Y VIEW_LOG.bat dist\ >nul
+if not exist dist\settings.json copy /Y settings.json dist\settings.json >nul
 copy /Y RUN_PROVIDER.bat dist\RUN_PROVIDER.bat >nul
 copy /Y RUN_PROVIDER_BACKGROUND.cmd dist\RUN_PROVIDER_BACKGROUND.cmd >nul
 copy /Y EDIT_SETTINGS.bat dist\EDIT_SETTINGS.bat >nul

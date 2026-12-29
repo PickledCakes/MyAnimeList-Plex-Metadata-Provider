@@ -1,0 +1,77 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MAL Plex Provider</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#172c32;background:#f4f6f7;font:15px/1.5 system-ui,sans-serif}main,header{max-width:990px;margin:auto;padding:20px}header{display:flex;align-items:center;gap:12px}header b{font-size:18px}mark{background:#184943;color:white;font-weight:800;padding:8px 12px;border-radius:10px}small,p{color:#54686c}small{margin-left:auto}article{background:white;border:1px solid #dce4e5;border-radius:14px;padding:22px;margin-bottom:16px}h1{font-size:26px;margin:0 0 20px;letter-spacing:-.7px}h2{font-size:17px;margin:0 0 12px}p{margin:8px 0 16px}button,input,select{font:inherit;border:1px solid #ccd7d9;border-radius:8px;padding:9px 13px;background:white;color:inherit;max-width:100%}button{cursor:pointer;font-weight:550}button:hover{background:#eef6f4}button.primary,button.active{background:#175e55;color:white;border-color:#175e55}button:disabled{opacity:.45;cursor:default}nav,.actions{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:18px}nav button{border:none;background:none}label{display:flex;align-items:center;justify-content:space-between;gap:10px;border-bottom:1px solid #edf1f2;padding:10px 0}label:last-child{border:none}input[type=checkbox]{width:19px;height:19px;accent-color:#175e55}label input:not([type=checkbox]),label select{width:43%}pre{white-space:pre-wrap;font-size:13px;line-height:2;overflow-wrap:anywhere}#notice{background:#e2f1ec;padding:10px;border-radius:8px;position:sticky;top:5px;margin-bottom:12px}#notice:empty{display:none}#login{max-width:500px;margin:6vh auto}#password{width:100%;margin-bottom:12px}.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}.stats b{font-size:19px;display:block}.bar{position:sticky;bottom:0;padding:14px 0;background:#f4f6f7}code{overflow-wrap:anywhere}@media(max-width:550px){main,header{padding:12px}article{padding:15px}nav button{padding:8px}label{font-size:14px}}
+</style></head><body><header><mark>M</mark><b>MAL Plex Provider</b><small id="version">Local control panel</small></header><main>
+<div id="notice" role="status"></div>
+<form id="login"><article><h1>Unlock control panel</h1><p>Enter the key in <code>data/panel.key</code> inside the provider folder. It stays in this tab until you reload.</p><input type="password" id="password" autocomplete="off" required aria-label="Panel key"><button class="primary">Unlock</button></article></form>
+<div id="content" hidden><nav></nav><section></section></div></main>
+<script>
+const $=s=>document.querySelector(s),page=$('section'),note=t=>$('#notice').textContent=t
+let key='',state,tab='Overview',dirty=false
+function el(parent,tag,text='',props={}){const e=document.createElement(tag);e.textContent=text;Object.assign(e,props);parent.append(e);return e}
+async function api(action,data={}){let r=await fetch('/admin/'+action,{method:'POST',headers:{'Content-Type':'application/json','X-Panel-Key':key},body:JSON.stringify(data)});if(!r.ok)throw Error((await r.json().catch(()=>({}))).error||'Check your panel key or reconnect.');return r.json()}
+window.onunhandledrejection=e=>note(e.reason.message)
+$('#login').onsubmit=async e=>{e.preventDefault();key=$('#password').value.trim();state=await api('state');$('#password').value='';$('#login').hidden=true;$('#content').hidden=false;$('#version').textContent='v'+state.version;note('');render();setInterval(async()=>{state=await api('state');if(tab==='Overview'||tab==='Logs')render()},5000)}
+function card(title){let a=el(page,'article');el(a,'h2',title);return a}
+function label(k){let s=k.replaceAll('_',' ');return s[0].toUpperCase()+s.slice(1)}
+function events(){let a=card('Maintenance activity');el(a,'pre',state.events.join('\n')||'No tasks have run since startup.')}
+function render(){
+page.replaceChildren();$('nav').replaceChildren()
+for(let t of ['Overview','Settings','Tools','Logs'])el($('nav'),'button',t,{className:tab===t?'active':'',onclick:()=>{if(dirty&&!confirm('Discard unsaved changes?'))return;dirty=false;tab=t;note('');render()}})
+el(page,'h1',tab)
+if(tab==='Overview'){
+let s=state.settings,grid=el(page,'div','',{className:'stats'})
+for(let [k,v] of [['Plex token',state.credentials.plex_token?'Configured':'Missing'],['Airing updates',s.automatic_updates?'Enabled':'Off'],['Maintenance',state.running||'Idle']])el(el(grid,'article',k),'b',v)
+let a=card('Automatic maintenance')
+el(a,'p',s.library_id?'TV library '+s.library_id+' · Last completed task '+(state.last||'pending'):'Save your Plex token in Settings, then use Find libraries to choose a TV library.')
+el(a,'p',state.next&&(s.automatic_updates||s.include_background)?'Next library check '+new Date(state.next*1000).toLocaleString():'Scheduled checks need an enabled task, a library and a Plex token.')
+events()
+}else if(tab==='Logs'){events();el(card('Provider requests'),'pre',state.api_log.join('\n')||'No requests yet.')}
+else if(tab==='Settings')settings()
+else tools()
+}
+function settings(){
+let values={...state.settings},form=el(page,'form'),c=card('Local Plex server');form.append(c)
+form.oninput=()=>dirty=true
+let credentials={}
+for(let k of ['plex_token','tenrai_key']){
+let l=el(c,'label',label(k)+(state.credentials[k]?' · saved':''))
+credentials[k]=el(l,'input','',{type:'password',autocomplete:'off',disabled:!state.windows,placeholder:state.windows?'Unchanged':'Environment only'})}
+el(c,'p','Windows stores credentials under the service account. Enter a dash to remove a stored key. The Tenrai key is optional.')
+let used=new Set()
+function fields(a,keys){
+for(let k of keys){used.add(k);let v=values[k],l=el(a,'label',label(k)),x
+if(state.choices[k]){x=el(l,'select');for(let o of state.choices[k])el(x,'option',label(o),{value:o});x.value=v}
+else if(typeof v==='boolean')x=el(l,'input','',{type:'checkbox',checked:v})
+else{x=el(l,'input','',{type:typeof v==='number'?'number':'text',value:v,required:true,id:k});if(typeof v==='number')[x.min,x.max]=state.limits[k]||[1,8760]}
+x.oninput=x.onchange=()=>{values[k]=typeof v==='boolean'?x.checked:typeof v==='number'?Number(x.value):x.value;dirty=true}
+}}
+fields(c,['plex_port','library_id'])
+el(c,'button','Find libraries',{type:'button',onclick:async()=>{let r=await api('shows');let x=el(c,'select');el(x,'option','Choose TV library');for(let lib of r.libraries)el(x,'option',lib.name,{value:lib.id});x.onchange=()=>{if(x.selectedIndex){$('#library_id').value=x.value;$('#library_id').onchange()}}}})
+for(let [name,pattern] of [['Airing updates',/airing|progress|broadcast|hours|automatic/],['Artwork',/background|poster|backup|thumbnail|images/],['Episodes',/episode|mark_/],['Cast and staff',/voice|cast|director|writer|producer|favorites/],['Series',/^(?!tenrai)/],['Tenrai request limits',/^tenrai/]]){
+let a=card(name);form.append(a);fields(a,Object.keys(values).filter(k=>!used.has(k)&&pattern.test(k)))
+if(name==='Artwork')el(a,'p','Include background enables hourly checks for missing landscape art. Existing backgrounds are skipped.')
+}
+let bar=el(form,'div','',{className:'bar actions'})
+el(bar,'button','Save settings',{className:'primary'})
+el(bar,'button','Export',{type:'button',onclick:()=>{let a=document.createElement('a');a.download='settings.json';a.href=URL.createObjectURL(new Blob([JSON.stringify(values,null,2)]));a.click();URL.revokeObjectURL(a.href)}})
+let f=el(bar,'input','',{type:'file',accept:'.json',hidden:true})
+el(bar,'button','Import',{type:'button',onclick:()=>f.click()})
+f.onchange=async()=>{let data=JSON.parse(await f.files[0].text());for(let k of Object.keys(values))if(typeof data[k]===typeof values[k])state.settings[k]=data[k];state.settings.automatic_updates=false;state.settings.include_background=false;dirty=true;render();note('Review imported settings before saving. Scheduled tasks have been switched off.')}
+form.onsubmit=async e=>{e.preventDefault();await api('save',{settings:values,plex_token:credentials.plex_token.value,tenrai_key:credentials.tenrai_key.value});state=await api('state');dirty=false;render();note('Settings saved. Existing Plex items keep their metadata until updated.')}
+}
+function tools(){
+let a=card('Library maintenance'),buttons=el(a,'div','',{className:'actions'})
+let b=card('Selected series'),select=el(b,'select');el(select,'option','Choose a series',{value:''})
+el(b,'button','Load series',{onclick:async()=>{let r=await api('shows');select.length=1;for(let show of r.shows)el(select,'option',show.title,{value:show.id});note(r.shows.length+' matched series')}})
+el(b,'p','Recent episodes refreshes the three most recently added episodes. Restore replaces artwork with the latest saved backup.')
+let single=el(b,'div','',{className:'actions'})
+for(let [job,name] of Object.entries({test:'Test connections',update:'Check active series',missing:'Generate missing backgrounds',library:'Refresh all MAL series',status:'Update airing info',recent:'Refresh recent episodes',backup:'Back up artwork',restore:'Restore artwork',regenerate:'Regenerate background',refresh:'Refresh series'})){
+let group=['test','update','missing','library'].includes(job)
+el(group?buttons:single,'button',name,{onclick:async()=>{
+if(!group&&!select.value)return note('Choose a series first.')
+if(['library','refresh','recent','restore','regenerate'].includes(job)&&!confirm(name+'? This can replace existing metadata or artwork.'))return
+await api('run',{job,target:Number(select.value),confirm:job});note('Task started. See Logs for results.')
+}})}
+}
+</script></body></html>
