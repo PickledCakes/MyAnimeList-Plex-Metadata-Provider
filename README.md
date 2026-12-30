@@ -19,7 +19,11 @@ The updater trusts this repository's public `provider-updates` branch. Only adva
 
 **Tools** can filter loaded series by title or ID. **Overview** and **Logs** show progress and a stop button. Cancellation waits for the current operation. Scheduled checks keep their next hourly run across restarts. Five consecutive item errors stop the current job.
 
-## v1.8.3 maintenance queue
+## v1.8.4 series picker
+
+Under Tools, click Load series and type directly in the dropdown. Results narrow immediately by title, MAL ID or Plex ID. Click a result or use the arrow keys and Enter. A sole match is highlighted for Enter. Editing the text clears the selection so actions cannot accidentally target the previous series.
+
+## Maintenance queue
 
 Start one action and select the next while the first is running. Tools, Overview and Logs show the current task and the waiting list. Confirmed jobs run one at a time in submission order, including after a failed job. Up to 50 jobs can wait. Duplicate actions for the same target are rejected. Scheduled checks wait until the worker is idle.
 
@@ -35,12 +39,12 @@ After upgrading, reload the panel. Under **Settings → Airing updates**, Comple
 
 **Refresh all MAL series** is a separate full Plex refresh that can replace posters. Neither of the two operations above requires it.
 
-## v1.8.3 setup and upgrade
+## v1.8.4 setup and upgrade
 
 The provider still registers at `http://127.0.0.1:4567/tv`. Existing show, season and episode IDs are unchanged. No library-wide rematch is required.
 
 1. Stop the previous scheduled task and back up your existing folder. Extract into a new permanent folder writable only by trusted administrators and SYSTEM. Copy your existing `settings.json` and `config.json`. Keep the entire `data` folder across future upgrades. Do not copy an old executable over the new version.
-2. Run `INSTALL_AND_START.bat` as administrator. A source installation requires 64-bit Python 3.12 and the Windows Python launcher. Allow extra time on first launch for the packaged runtime. Check `/health` for version 1.8.3.
+2. Run `INSTALL_AND_START.bat` as administrator. A source installation requires 64-bit Python 3.12 and the Windows Python launcher. Allow extra time on first launch for the packaged runtime. Check `/health` for version 1.8.4.
 3. Run `OPEN_CONTROL_PANEL.bat` on the server and enter its displayed key at `http://127.0.0.1:4567/admin`. The root path still serves discovery. The control panel accepts loopback connections only. Keep the provider on a trusted network and do not reverse proxy the administration routes.
 4. For optional maintenance, enter a Plex owner token in Settings, save, then use **Find libraries** to choose a TV library and save again. Plex must be running on this PC. Its default port is 32400. Use **Test connections** and check Logs. Never post credentials, logs or the data folder publicly.
 5. Start with **Tools → Load series**. Test **Update airing info** on one series. To replace an existing low-resolution background, choose **Regenerate background** on that series. Verify the result across clients before enabling automatic tasks.

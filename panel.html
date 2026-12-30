@@ -2,6 +2,7 @@
 <style>
 *{box-sizing:border-box}body{margin:0;color:#172c32;background:#f4f6f7;font:15px/1.5 system-ui,sans-serif}main,header{max-width:990px;margin:auto;padding:20px}header{display:flex;align-items:center;gap:12px}header b{font-size:18px}mark{background:#184943;color:white;font-weight:800;padding:8px 12px;border-radius:10px}small,p{color:#54686c}small{margin-left:auto}article{background:white;border:1px solid #dce4e5;border-radius:14px;padding:22px;margin-bottom:16px}h1{font-size:26px;margin:0 0 20px;letter-spacing:-.7px}h2{font-size:17px;margin:0 0 12px}p{margin:8px 0 16px}button,input,select{font:inherit;border:1px solid #ccd7d9;border-radius:8px;padding:9px 13px;background:white;color:inherit;max-width:100%}button{cursor:pointer;font-weight:550}button:hover{background:#eef6f4}button.primary,button.active{background:#175e55;color:white;border-color:#175e55}button:disabled{opacity:.45;cursor:default}nav,.actions{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:18px}nav button{border:none;background:none}label{display:flex;align-items:center;justify-content:space-between;gap:10px;border-bottom:1px solid #edf1f2;padding:10px 0}label:last-child{border:none}input[type=checkbox]{width:19px;height:19px;accent-color:#175e55}label input:not([type=checkbox]),label select{width:43%}pre{white-space:pre-wrap;font-size:13px;line-height:2;overflow-wrap:anywhere}#notice{background:#e2f1ec;padding:10px;border-radius:8px;position:sticky;top:5px;margin-bottom:12px}#notice:empty{display:none}#login{max-width:500px;margin:6vh auto}#password{width:100%;margin-bottom:12px}.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}.stats b{font-size:19px;display:block}.bar{position:sticky;bottom:0;padding:14px 0;background:#f4f6f7}code{overflow-wrap:anywhere}@media(max-width:550px){main,header{padding:12px}article{padding:15px}nav button{padding:8px}label{font-size:14px}}
 .taskrow{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:12px}.taskrow h2{margin:0}.taskrow button{font-size:14px;padding:6px 12px}.stop{color:#9e3029;border-color:#e1bdb9}progress{display:block;width:100%;height:14px;accent-color:#175e55;margin-top:12px}.waiting{padding:12px 0 0;border-top:1px solid #ddd;margin-top:14px}
+.picker{position:relative;margin-top:12px}.picker input{width:100%;font-size:16px}.picker input:focus{outline:2px solid #175e55}#series-list{position:absolute;z-index:2;top:calc(100% + 5px);width:100%;max-height:min(35vh,300px);overflow:auto;border:1px solid #ccd7d9;border-radius:9px;background:white;box-shadow:0 8px 24px #172c3220}#series-list>div{padding:10px 14px;overflow-wrap:anywhere}#series-list span{display:block;font-size:12px;color:#54686c}#series-list [role=option]{cursor:pointer}#series-list [role=option]:hover,#series-list [aria-selected=true]{background:#def1ec}
 </style></head><body><header><mark>M</mark><b>MAL Plex Provider</b><small id="version">Local control panel</small></header><main>
 <div id="notice" role="status"></div>
 <form id="login"><article><h1>Unlock control panel</h1><p>Enter the key in <code>data/panel.key</code> inside the provider folder. It stays in this tab until you reload.</p><input type="password" id="password" autocomplete="off" required aria-label="Panel key"><button class="primary">Unlock</button></article></form>
@@ -108,34 +109,89 @@ events()
 let a=card('Library maintenance'),buttons=el(a,'div','',{className:'actions'})
 el(a,'p','Run the same bulk action again to resume after stopping. Refresh all MAL series requests a full Plex refresh and can change posters.')
 let b=card('Selected series')
-el(b,'button','Load series',{onclick:async()=>{shows=(await api('shows')).shows;filter();search.focus()}})
-let search=el(b,'input','',{type:'search',placeholder:'Search by title, MAL ID or Plex ID',value:query})
-let count=el(b,'p'),select=el(b,'select')
-function filter(){
-query=search.value
-let q=query.normalize('NFKC').trim().toLowerCase()
-select.replaceChildren()
-el(select,'option','Choose a series',{value:''})
-for(let show of shows)if((show.title+' '+show.mal+' '+show.id).normalize('NFKC').toLowerCase().includes(q))
-el(select,'option',show.title+' · MAL '+show.mal,{value:show.id})
-select.value=chosen
-if(select.selectedIndex<0){chosen='';select.selectedIndex=0}
-count.textContent=(select.length-1)+' of '+shows.length+' series'
-}
-search.oninput=filter
-select.onchange=()=>chosen=select.value
-el(b,'button','Clear search',{onclick:()=>{search.value='';filter()}})
+let load=el(b,'button','Load series',{onclick:async()=>{
+load.disabled=true
+try{
+shows=(await api('shows')).shows
+chosen=query=search.value=''
+search.disabled=false
+search.focus()
 filter()
+}finally{load.disabled=false}
+}})
+let picker=el(b,'div','',{className:'picker'})
+let search=el(picker,'input','',{type:'search',role:'combobox',autocomplete:'off',placeholder:'Type a title, MAL ID or Plex ID',value:query,disabled:!shows.length})
+for(let [k,v] of Object.entries({label:'Select series',controls:'series-list',expanded:'false',autocomplete:'list'}))search.setAttribute('aria-'+k,v)
+let list=el(picker,'div','',{role:'listbox',id:'series-list',hidden:true})
+let count=el(b,'p','',{role:'status'})
+let matches=[],active=-1
+function closeList(){
+list.hidden=true
+search.setAttribute('aria-expanded','false')
+search.removeAttribute('aria-activedescendant')
+active=-1
+}
+function choose(show){
+chosen=show.id
+query=search.value=show.title
+count.textContent='Selected · MAL '+show.mal+' · Plex '+show.id
+closeList()
+search.select()
+}
+function highlight(index){
+if(active>=0)list.children[active]?.setAttribute('aria-selected','false')
+active=index
+if(index<0)return search.removeAttribute('aria-activedescendant')
+let row=list.children[index]
+row.setAttribute('aria-selected','true')
+search.setAttribute('aria-activedescendant',row.id)
+row.scrollIntoView({block:'nearest'})
+}
+function filter(){
+let q=search.value.normalize('NFKC').trim().toLowerCase()
+matches=shows.filter(s=>[s.title,s.mal,s.id].some(v=>String(v).normalize('NFKC').toLowerCase().includes(q)))
+list.replaceChildren()
+active=-1
+for(let [i,show] of matches.entries()){
+let row=el(list,'div',show.title,{role:'option',id:'series-'+i})
+el(row,'span','MAL '+show.mal+' · Plex '+show.id)
+row.onclick=()=>choose(show)
+}
+if(!matches.length)el(list,'div','No matching series')
+list.hidden=false
+list.scrollTop=0
+search.setAttribute('aria-expanded','true')
+count.textContent=matches.length+' of '+shows.length+' series'
+highlight(matches.length===1?0:matches.findIndex(s=>s.id===chosen))
+}
+list.onmousedown=e=>e.preventDefault()
+search.onfocus=filter
+search.onclick=()=>{if(list.hidden)filter();if(chosen)search.select()}
+search.oninput=()=>{chosen='';query=search.value;filter()}
+search.onblur=closeList
+search.onkeydown=e=>{
+if(e.isComposing||e.keyCode===229)return
+if(e.key==='Escape'&&!list.hidden){e.preventDefault();closeList()}
+if(e.key==='Enter'&&!list.hidden&&active>=0){e.preventDefault();choose(matches[active])}
+if(['ArrowDown','ArrowUp'].includes(e.key)){
+e.preventDefault()
+if(list.hidden)filter()
+if(matches.length)highlight(e.key==='ArrowDown'?Math.min(active+1,matches.length-1):active<=0?matches.length-1:active-1)
+}
+}
+let previous=shows.find(s=>s.id===chosen)
+if(previous)count.textContent='Selected · MAL '+previous.mal+' · Plex '+previous.id
+else if(shows.length)count.textContent=shows.length+' series loaded'
 el(b,'p','Recent episodes refreshes the three most recently added episodes. Restore replaces artwork with the latest saved backup.')
 let single=el(b,'div','',{className:'actions'})
 for(let [job,name] of Object.entries(names)){
 let group=['backfill','backdrops','test','update','missing','library'].includes(job)
 el(group?buttons:single,'button',name,{onclick:async()=>{
-if(!group&&!select.value)return note('Choose a series first.')
+if(!group&&!chosen)return note('Choose a series first.')
 if(job==='backfill'&&!confirm('Update airing tags and MAL summary headers for every matched series? Locked fields are skipped.'))return
 if(job==='backdrops'&&!confirm('Replace all unlocked series backgrounds, including custom backgrounds? Posters are preserved.'))return
 if(['library','refresh','recent','restore','regenerate'].includes(job)&&!confirm(name+'? This can replace existing metadata or artwork.'))return
-let r=await api('run',{job,target:Number(select.value),confirm:job});note(name+(r.position?' queued · position '+r.position:' started'));await refresh()
+let r=await api('run',{job,target:Number(chosen),confirm:job});note(name+(r.position?' queued · position '+r.position:' started'));await refresh()
 }})}
 }
 </script></body></html>

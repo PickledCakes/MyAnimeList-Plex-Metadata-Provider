@@ -354,7 +354,7 @@ class Provider(unittest.TestCase):
         result = self.client.post("/admin/state", headers=headers, json={})
         self.assertIsInstance(result.json["credentials"]["plex_token"], bool)
         self.assertEqual(
-            self.client.get("/tv").json["MediaProvider"]["version"], "1.8.3"
+            self.client.get("/tv").json["MediaProvider"]["version"], "1.8.4"
         )
 
     def test_scheduler(self):
