@@ -19,12 +19,22 @@ The updater trusts this repository's public `provider-updates` branch. Only adva
 
 **Tools** can filter loaded series by title or ID. **Overview** and **Logs** show progress and a stop button. Cancellation waits for the current operation. Scheduled checks keep their next hourly run across restarts. Five consecutive item errors stop the current job.
 
-## v1.8.1 setup and upgrade
+## v1.8.2 library maintenance
+
+After upgrading, reload the panel. Under **Settings → Airing updates**, Completed episode display defaults to **Hidden**. Choose **Episode count** with Include progress enabled for a header like `[MAL · 11 episodes]`. Both modes retain the Finished Airing genre when Include airing status is enabled.
+
+1. Run **Tools → Update all airing tags** to update status genres and managed summary headers across matched series. Hidden mode reuses completed history when no final check is pending. Locked fields are skipped. No poster or background is uploaded.
+2. After that finishes, **Regenerate all backgrounds** replaces unlocked series backgrounds, including custom ones, using the first available episode. Leave Backup before refresh enabled to save existing artwork first. Allow disk space for artwork backups and cached frames. Locked backgrounds and shows with no usable image are skipped.
+3. Monitor progress under **Logs**. To resume either interrupted job, run the same action with the same settings. Each successful or skipped series is recorded in the library history database until the pass finishes. Failed series remain eligible for retry. A new run after full success starts from the beginning.
+
+**Refresh all MAL series** is a separate full Plex refresh that can replace posters. Neither of the two operations above requires it.
+
+## v1.8.2 setup and upgrade
 
 The provider still registers at `http://127.0.0.1:4567/tv`. Existing show, season and episode IDs are unchanged. No library-wide rematch is required.
 
 1. Stop the previous scheduled task and back up your existing folder. Extract into a new permanent folder writable only by trusted administrators and SYSTEM. Copy your existing `settings.json` and `config.json`. Keep the entire `data` folder across future upgrades. Do not copy an old executable over the new version.
-2. Run `INSTALL_AND_START.bat` as administrator. A source installation requires 64-bit Python 3.12 and the Windows Python launcher. Allow extra time on first launch for the packaged runtime. Check `/health` for version 1.8.1.
+2. Run `INSTALL_AND_START.bat` as administrator. A source installation requires 64-bit Python 3.12 and the Windows Python launcher. Allow extra time on first launch for the packaged runtime. Check `/health` for version 1.8.2.
 3. Run `OPEN_CONTROL_PANEL.bat` on the server and enter its displayed key at `http://127.0.0.1:4567/admin`. The root path still serves discovery. The control panel accepts loopback connections only. Keep the provider on a trusted network and do not reverse proxy the administration routes.
 4. For optional maintenance, enter a Plex owner token in Settings, save, then use **Find libraries** to choose a TV library and save again. Plex must be running on this PC. Its default port is 32400. Use **Test connections** and check Logs. Never post credentials, logs or the data folder publicly.
 5. Start with **Tools → Load series**. Test **Update airing info** on one series. To replace an existing low-resolution background, choose **Regenerate background** on that series. Verify the result across clients before enabling automatic tasks.

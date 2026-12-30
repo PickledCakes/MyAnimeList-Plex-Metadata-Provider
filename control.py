@@ -14,6 +14,7 @@ from sync import Manager, Plex, detail
 import updater
 
 CHOICES = dict(
+    completed_episode_display=["hidden", "episode_count"],
     title_language=["default", "english", "japanese"],
     episode_title_language=["default", "english", "japanese", "romanji", "romaji"],
     cast_mode=["all", "main", "main_first"],
@@ -33,7 +34,7 @@ RANGES = dict(
     tenrai_retry_forbidden_seconds=(1, 600),
 )
 SINGLE = {"status", "refresh", "backup", "restore", "recent", "regenerate"}
-GROUP = {"update", "library", "missing", "test"}
+GROUP = {"backfill", "backdrops", "update", "library", "missing", "test"}
 
 
 def atomic(path, data):
@@ -252,7 +253,16 @@ class Control:
             ):
                 abort(400)
             if (
-                job in {"library", "refresh", "restore", "regenerate", "recent"}
+                job
+                in {
+                    "backfill",
+                    "backdrops",
+                    "library",
+                    "refresh",
+                    "restore",
+                    "regenerate",
+                    "recent",
+                }
                 and data.get("confirm") != job
             ):
                 abort(400)

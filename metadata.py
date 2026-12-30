@@ -12,6 +12,7 @@ STATES = {
 DEFAULTS = dict(
     include_airing_status=True,
     include_progress=True,
+    completed_episode_display="hidden",
     include_broadcast=False,
     broadcast_timezone="Asia/Tokyo",
     include_source=False,
@@ -118,7 +119,8 @@ def progress(anime, settings, rows):
             elif total:
                 parts.append(f"{total} episodes planned")
         elif total and status == "Finished Airing":
-            parts.append(f"{total}/{total} episodes aired")
+            if settings.get("completed_episode_display") == "episode_count":
+                parts.append(f"{total} episode" + ("s" if total != 1 else ""))
         elif total and status == "Not Yet Aired":
             parts.append(f"{total} episodes planned")
     if settings["include_broadcast"] and status == "Currently Airing":

@@ -16,7 +16,12 @@ $('#login').onsubmit=async e=>{e.preventDefault();key=$('#password').value.trim(
 function card(title){let a=el(page,'article');el(a,'h2',title);return a}
 function label(k){let s=k.replaceAll('_',' ');return s[0].toUpperCase()+s.slice(1)}
 function events(){let a=card('Maintenance activity');if(state.running)el(a,'button','Stop maintenance',{onclick:async()=>{await api('cancel');note('Stop requested')}})
-el(a,'p',Object.entries(state.progress).map(([k,v])=>v+' '+k).join(' · '))
+let p=state.progress
+if(p.total){
+el(a,'progress','',{max:p.total,value:p.total-p.remaining})
+el(a,'p',(p.total-p.remaining)+' / '+p.total+' series · '+(p.percent??Math.floor(100*p.resumed/p.total))+'% · '+p.remaining+' remaining'+(state.running&&p.eta_seconds?' · About '+Math.ceil(p.eta_seconds/60)+' min left':'')+(p.resumed?' · '+p.resumed+' from previous run':''))
+}
+el(a,'p',Object.entries(p).filter(([k])=>['changed','failed','processed','skipped'].includes(k)).map(([k,v])=>v+' '+k).join(' · '))
 el(a,'pre',state.events.join('\n')||'No tasks have run since startup.')}
 function render(){
 page.replaceChildren();$('nav').replaceChildren()
@@ -55,7 +60,7 @@ x.oninput=x.onchange=()=>{values[k]=typeof v==='boolean'?x.checked:typeof v==='n
 }}
 fields(c,['plex_port','library_id'])
 el(c,'button','Find libraries',{type:'button',onclick:async()=>{let r=await api('shows');let x=el(c,'select');el(x,'option','Choose TV library');for(let lib of r.libraries)el(x,'option',lib.name,{value:lib.id});x.onchange=()=>{if(x.selectedIndex){$('#library_id').value=x.value;$('#library_id').onchange()}}}})
-for(let [name,pattern] of [['Airing updates',/airing|progress|broadcast|hours|automatic/],['Artwork',/background|poster|backup|thumbnail|images/],['Episodes',/episode|mark_/],['Cast and staff',/voice|cast|director|writer|producer|favorites/],['Series',/^(?!tenrai)/],['Tenrai request limits',/^tenrai/]]){
+for(let [name,pattern] of [['Airing updates',/completed_episode_display|airing|progress|broadcast|hours|automatic/],['Artwork',/background|poster|backup|thumbnail|images/],['Episodes',/episode|mark_/],['Cast and staff',/voice|cast|director|writer|producer|favorites/],['Series',/^(?!tenrai)/],['Tenrai request limits',/^tenrai/]]){
 let a=card(name);form.append(a);fields(a,Object.keys(values).filter(k=>!used.has(k)&&pattern.test(k)))
 if(name==='Artwork')el(a,'p','Include background enables hourly checks for missing landscape art. Existing backgrounds are skipped.')
 }
@@ -69,6 +74,7 @@ form.onsubmit=async e=>{e.preventDefault();await api('save',{settings:values,ple
 }
 function tools(){
 let a=card('Library maintenance'),buttons=el(a,'div','',{className:'actions'})
+el(a,'p','Run the same bulk action again to resume after stopping. Refresh all MAL series requests a full Plex refresh and can change posters.')
 let b=card('Selected series')
 el(b,'button','Load series',{onclick:async()=>{shows=(await api('shows')).shows;filter();search.focus()}})
 let search=el(b,'input','',{type:'search',placeholder:'Search by title, MAL ID or Plex ID',value:query})
@@ -90,10 +96,12 @@ el(b,'button','Clear search',{onclick:()=>{search.value='';filter()}})
 filter()
 el(b,'p','Recent episodes refreshes the three most recently added episodes. Restore replaces artwork with the latest saved backup.')
 let single=el(b,'div','',{className:'actions'})
-for(let [job,name] of Object.entries({test:'Test connections',update:'Check active series',missing:'Generate missing backgrounds',library:'Refresh all MAL series',status:'Update airing info',recent:'Refresh recent episodes',backup:'Back up artwork',restore:'Restore artwork',regenerate:'Regenerate background',refresh:'Refresh series'})){
-let group=['test','update','missing','library'].includes(job)
+for(let [job,name] of Object.entries({test:'Test connections',update:'Check active series',backfill:'Update all airing tags',backdrops:'Regenerate all backgrounds',missing:'Generate missing backgrounds',library:'Refresh all MAL series',status:'Update airing info',recent:'Refresh recent episodes',backup:'Back up artwork',restore:'Restore artwork',regenerate:'Regenerate background',refresh:'Refresh series'})){
+let group=['backfill','backdrops','test','update','missing','library'].includes(job)
 el(group?buttons:single,'button',name,{onclick:async()=>{
 if(!group&&!select.value)return note('Choose a series first.')
+if(job==='backfill'&&!confirm('Update airing tags and MAL summary headers for every matched series? Locked fields are skipped.'))return
+if(job==='backdrops'&&!confirm('Replace all unlocked series backgrounds, including custom backgrounds? Posters are preserved.'))return
 if(['library','refresh','recent','restore','regenerate'].includes(job)&&!confirm(name+'? This can replace existing metadata or artwork.'))return
 await api('run',{job,target:Number(select.value),confirm:job});note('Task started. See Logs for results.')
 }})}

@@ -1,6 +1,7 @@
 {
   "include_airing_status": true,
   "include_progress": true,
+  "completed_episode_display": "hidden",
   "include_broadcast": false,
   "broadcast_timezone": "Asia/Tokyo",
   "include_source": false,

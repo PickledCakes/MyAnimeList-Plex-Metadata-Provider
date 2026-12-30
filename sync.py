@@ -120,9 +120,11 @@ def changes(item, anime, settings, rows):
             edits["genre[].tag.tag-"] = ",".join(sorted(old))
         if status not in current:
             edits["genre[0].tag.tag"] = status
-    if (settings["include_progress"] or settings["include_broadcast"]) and not locked(
-        item, "summary"
-    ):
+    if (
+        settings["include_progress"]
+        or settings["include_broadcast"]
+        or status == "Finished Airing"
+    ) and not locked(item, "summary"):
         header = mal.progress(anime, settings, rows)
         old = item.get("summary") or ""
         updated = mal.summary(old, header)
@@ -251,7 +253,7 @@ class Manager:
                 raise ValueError("Invalid backup")
             self.plex.upload(key, field, (index.parent / name).read_bytes())
 
-    def background(self, item, force):
+    def background(self, item, force, bulk=False):
         key = int(item["ratingKey"])
         if not force and (item.get("art") or locked(item, "art")):
             return False
@@ -268,9 +270,11 @@ class Manager:
                 episode, self.plex.binary, self.cfg["thumbnail_min_width"], self.report
             )
             if not raw:
-                self.report(f"No usable frame for {key}. Leaving background unset.")
+                self.report(f"No usable frame for {key}. Keeping existing artwork.")
                 return False
         current = self.verify(key, self.match(item))
+        if bulk and locked(current, "art"):
+            return False
         if not force and (current.get("art") or locked(current, "art")):
             return False
         if force and current.get("art") and self.cfg["backup_before_refresh"]:
@@ -281,6 +285,120 @@ class Manager:
         self.plex.upload(key, "art", raw)
         cache.write_bytes(raw)
         return True
+
+    def bulk(self, db, action, items, known):
+        """Resume a partially completed pass for this server, library and settings."""
+        art = action == "backdrops"
+        options = (
+            ("thumbnail_min_width", "backup_before_refresh")
+            if art
+            else (
+                "include_airing_status",
+                "include_progress",
+                "completed_episode_display",
+                "include_broadcast",
+                "broadcast_timezone",
+            )
+        )
+        signature = json.dumps([self.cfg.get(k) for k in options])
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS checkpoints (job TEXT, options TEXT, plex INTEGER, mal INTEGER, PRIMARY KEY(job,plex))"
+        )
+        db.execute(
+            "DELETE FROM checkpoints WHERE job=? AND options!=?", (action, signature)
+        )
+        db.commit()
+        done = set(
+            db.execute("SELECT plex,mal FROM checkpoints WHERE job=?", (action,))
+        )
+        queue = {}
+        for row in items:
+            if self.stopped():
+                return
+            mid = self.match(row)
+            if mid:
+                queue[int(row["ratingKey"]), mid] = row.get("title", "")
+        pending = [pair for pair in queue if pair not in done]
+        resumed = len(queue) - len(pending)
+        self.progress.update(total=len(queue), resumed=resumed, remaining=len(pending))
+        self.report(f"{action} · {len(queue)} matched · {resumed} previously processed")
+        start = time.monotonic()
+        for offset in range(0, len(pending), 25):
+            if self.stopped():
+                return
+            group = pending[offset : offset + 25]
+            results = {}
+            if not art:
+                ids = list(dict.fromkeys(mid for _, mid in group))
+                for mid in ids:
+                    if (
+                        known.get(mid) == ("Finished Airing", 0)
+                        and self.cfg.get("completed_episode_display") == "hidden"
+                    ):
+                        results[mid] = {"mal_id": mid, "status": "Finished Airing"}
+                for anime in self.batches([mid for mid in ids if mid not in results]):
+                    results[anime["mal_id"]] = anime
+            for key, mid in group:
+                if self.stopped():
+                    return
+                try:
+                    item = self.verify(key, mid)
+                    if art:
+                        changed = not locked(item, "art") and self.background(
+                            item, True, bulk=True
+                        )
+                        if self.cancelled() and not changed:
+                            self.stopped()
+                            return
+                    else:
+                        anime = results.get(mid)
+                        if not anime or mal.state(anime) == "Unknown":
+                            raise PlexError("Missing MAL status")
+                        edits = changes(
+                            item, anime, self.cfg, lambda: self.p.get_all_episodes(mid)
+                        )
+                        if edits:
+                            self.plex.call(
+                                f"/library/sections/{self.section}/all",
+                                "PUT",
+                                {"type": 2, "id": key, **edits},
+                            )
+                        changed = bool(edits)
+                        status = mal.state(anime)
+                        due = due_at(
+                            status, *known.get(mid, (None, None)), self.cfg, time.time()
+                        )
+                        db.execute(
+                            "INSERT OR REPLACE INTO shows VALUES (?,?,?)",
+                            (mid, status, due),
+                        )
+                    db.execute(
+                        "INSERT OR REPLACE INTO checkpoints VALUES (?,?,?,?)",
+                        (action, signature, key, mid),
+                    )
+                    db.commit()
+                    self.record("changed" if changed else "skipped")
+                except Exception as exc:
+                    db.rollback()
+                    self.record("failed")
+                    self.report(
+                        f"{action} failed for {queue[key,mid]} Plex {key} MAL {mid} ({detail(exc)})"
+                    )
+                n = self.stats["processed"]
+                left = len(pending) - n
+                self.progress.update(
+                    remaining=left,
+                    percent=100 * (resumed + n) // len(queue),
+                    eta_seconds=round((time.monotonic() - start) * left / n),
+                )
+        if self.stats["failed"]:
+            self.report("Run the same action again to retry failed series.")
+        else:
+            db.execute("DELETE FROM checkpoints WHERE job=?", (action,))
+            db.commit()
+        self.report(
+            f"{action} complete · {self.stats['changed']} changed · {self.stats['skipped']} skipped · {self.stats['failed']} failed"
+        )
 
     def run(self, action, target=None):
         server = self.plex.container("/")["machineIdentifier"]
@@ -306,6 +424,8 @@ class Manager:
                     f"/library/sections/{self.section}/all", {"type": 2}
                 )
             )
+            if action in ("backfill", "backdrops"):
+                return self.bulk(db, action, items, known)
             titles = {}
             for row in items:
                 if self.stopped():

@@ -38,6 +38,105 @@ class Provider(unittest.TestCase):
         app.apply_settings(cfg.copy())
         self.addCleanup(app.apply_settings, previous)
 
+    def test_completed_display(self):
+        finished = dict(anime, status="Finished Airing")
+        item = dict(
+            show, summary="[MAL · 12/12 episodes aired]\n\nPlot", thumb="/custom"
+        )
+        edits = sync.changes(item, finished, cfg, None)
+        self.assertEqual(
+            edits, {"summary.value": "Plot", "genre[0].tag.tag": "Finished Airing"}
+        )
+        count = dict(cfg, completed_episode_display="episode_count")
+        self.assertEqual(
+            sync.changes(item, finished, count, None)["summary.value"],
+            "[MAL · 12 episodes]\n\nPlot",
+        )
+        self.assertEqual(
+            mal.progress(dict(finished, episodes=1), count, None), "1 episode"
+        )
+        self.assertEqual(
+            mal.progress(anime, count, lambda: episodes), "10/12 episodes aired"
+        )
+        self.assertFalse(
+            sync.changes(
+                dict(
+                    item, Field=[dict(name=k, locked=1) for k in ("genre", "summary")]
+                ),
+                finished,
+                cfg,
+                None,
+            )
+        )
+
+    def test_bulk_resume(self):
+        with tempfile.TemporaryDirectory() as folder:
+            rows = [
+                dict(
+                    show,
+                    ratingKey=str(i),
+                    guid=app.guid_for(f"mal-show-{i}"),
+                    summary="[MAL · 11/11 episodes aired]\n\nPlot",
+                )
+                for i in range(1, 28)
+            ]
+            plex = Mock()
+            plex.container.return_value = {"machineIdentifier": "server"}
+            plex.rows.return_value = rows
+            plex.item.side_effect = lambda k: rows[k - 1]
+
+            def worker():
+                w = sync.Manager(app, Path(folder), "token", "", Mock())
+                w.plex = plex
+                w.batches = lambda ids: [
+                    dict(anime, mal_id=i, status="Finished Airing") for i in ids
+                ]
+                return w
+
+            w = worker()
+            w.cancelled = lambda: w.stats["processed"] >= 3
+            w.run("backfill")
+            self.assertEqual(plex.call.call_count, 3)
+            w = worker()
+            w.run("backfill")
+            self.assertEqual(plex.call.call_count, 27)
+            self.assertEqual(w.progress["resumed"], 3)
+            self.assertEqual(w.progress["percent"], 100)
+            self.assertEqual(plex.call.call_args.args[2]["summary.value"], "Plot")
+            plex.upload.assert_not_called()
+            w = worker()
+            w.batches = Mock(return_value=[])
+            w.run("backfill")
+            self.assertTrue(all(c.args[0] == [] for c in w.batches.call_args_list))
+            self.assertEqual(w.stats["changed"], 27)
+
+    def test_bulk_background(self):
+        with tempfile.TemporaryDirectory() as folder:
+            w = sync.Manager(app, Path(folder), "token", "", Mock())
+            plex = w.plex = Mock()
+            plex.container.return_value = {"machineIdentifier": "server"}
+            a = dict(show, art="/old", thumb="/custom")
+            b = dict(a, ratingKey="6", Field=[dict(name="art", locked=True)])
+            plex.item.side_effect = lambda k: {5: a, 6: b, 7: {}}[k]
+            plex.rows.side_effect = lambda path, *args: iter(
+                [a, b] if "sections" in path else [{"ratingKey": 7}]
+            )
+            w.backup = Mock()
+            with patch("artwork.generate", return_value=b"image"):
+                w.run("backdrops")
+            plex.upload.assert_called_once_with(5, "art", b"image")
+            self.assertEqual(w.stats["skipped"], 1)
+            self.assertEqual(w.stats["changed"], 1)
+
+    def test_bulk_confirmation(self):
+        for job in ("backfill", "backdrops"):
+            response = self.client.post(
+                "/admin/run",
+                headers={"X-Panel-Key": app.panel.password},
+                json={"job": job},
+            )
+            self.assertEqual(response.status_code, 400)
+
     def test_progress(self):
         self.assertEqual(
             mal.progress(anime, cfg, lambda: episodes), "10/12 episodes aired"
@@ -181,7 +280,7 @@ class Provider(unittest.TestCase):
         result = self.client.post("/admin/state", headers=headers, json={})
         self.assertIsInstance(result.json["credentials"]["plex_token"], bool)
         self.assertEqual(
-            self.client.get("/tv").json["MediaProvider"]["version"], "1.8.1"
+            self.client.get("/tv").json["MediaProvider"]["version"], "1.8.2"
         )
 
     def test_scheduler(self):
