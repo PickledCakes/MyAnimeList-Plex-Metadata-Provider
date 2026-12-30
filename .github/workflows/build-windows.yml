@@ -2,9 +2,15 @@ name: Build Windows release
 
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [main]
   push:
+    branches: [main]
     tags:
       - 'v*'
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -23,9 +29,30 @@ jobs:
           pip install -r requirements.txt
           pip install pyinstaller
 
+      - name: Test provider
+        run: python -m unittest discover -v
+
       - name: Build executable
         run: |
-          pyinstaller --noconfirm --clean --onefile --name MALPlexProvider --collect-all flask --collect-all waitress app.py
+          pyinstaller --noconfirm --clean --onefile --name MALPlexProvider --collect-all flask --collect-all waitress --collect-all imageio_ffmpeg --collect-all tzdata --add-data "panel.html;." app.py
+
+      - name: Check packaged startup and control panel
+        shell: pwsh
+        run: |
+          $proc = Start-Process dist/MALPlexProvider.exe -PassThru
+          try {
+            for ($i = 0; $i -lt 45; $i++) {
+              Start-Sleep -Seconds 1
+              if ($proc.HasExited) { throw 'Startup failed' }
+              try { $health = Invoke-RestMethod http://127.0.0.1:4567/health -TimeoutSec 2 } catch { continue }
+              if ($health.version -eq '1.8.7') { break }
+            }
+            if ($health.version -ne '1.8.7') { throw 'Health check failed' }
+            $panel = Invoke-WebRequest http://127.0.0.1:4567/admin
+            if ($panel.Content -notmatch 'Unlock control panel') { throw 'Panel missing' }
+          } finally {
+            if (!$proc.HasExited) { taskkill.exe /PID $proc.Id /T /F }
+          }
 
       - name: Assemble release folder
         shell: pwsh
@@ -33,7 +60,7 @@ jobs:
           $out = 'release/MAL-Plex-Provider-Windows'
           New-Item -ItemType Directory -Force -Path "$out/scripts" | Out-Null
           Copy-Item dist/MALPlexProvider.exe $out/
-          Copy-Item config.json,settings.json,README.md,EDIT_SETTINGS.bat,TEST_PROVIDER.bat,RUN_PROVIDER.bat,RUN_PROVIDER_BACKGROUND.cmd,INSTALL_AND_START.bat,REGISTER_STARTUP.bat,UNREGISTER_STARTUP.bat,START_PROVIDER_TASK.bat,STOP_PROVIDER_TASK.bat,VIEW_LOG.bat $out/
+          Copy-Item config.json,OPEN_CONTROL_PANEL.bat,settings.json,README.md,CHANGELOG.md,EDIT_SETTINGS.bat,TEST_PROVIDER.bat,RUN_PROVIDER.bat,RUN_PROVIDER_BACKGROUND.cmd,INSTALL_AND_START.bat,REGISTER_STARTUP.bat,UNREGISTER_STARTUP.bat,START_PROVIDER_TASK.bat,STOP_PROVIDER_TASK.bat,VIEW_LOG.bat $out/
           Copy-Item scripts/*.ps1 "$out/scripts/"
           Compress-Archive -Path $out -DestinationPath release/MAL-Plex-Provider-Windows.zip
 
@@ -42,8 +69,17 @@ jobs:
           name: MAL-Plex-Provider-Windows
           path: release/MAL-Plex-Provider-Windows.zip
 
-      - name: Attach to GitHub release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
         with:
-          files: release/MAL-Plex-Provider-Windows.zip
+          name: MAL-Plex-Provider-Windows
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: MAL-Plex-Provider-Windows.zip
+          fail_on_unmatched_files: true

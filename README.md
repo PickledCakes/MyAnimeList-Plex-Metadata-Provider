@@ -1,15 +1,128 @@
 # MyAnimeList Plex Metadata Provider
 
-A modern MyAnimeList metadata provider for Plex Media Server.
+Match anime in Plex by title or MyAnimeList ID, import episode and cast metadata from Tenrai, and keep airing information current without refreshing every poster.
 
-This project provides anime metadata through Plex’s Custom Metadata Provider system and is intended as a modern replacement for the legacy [`MyAnimeList.bundle`](https://github.com/Fribb/MyAnimeList.bundle) plugin.
+**Version 1.8.7** · [Windows releases](https://github.com/PickledCakes/MyAnimeList-Plex-Metadata-Provider/releases) · [Release notes](CHANGELOG.md) · [Plex setup](#adding-the-provider-to-plex) · [Troubleshooting](#troubleshooting)
 
-Metadata is retrieved from MyAnimeList-compatible data supplied through the Tenrai API.
+## Start here
+
+| Installation | What to do |
+|---|---|
+| New Windows installation | [Install the Windows package](#quick-installation), then register the provider with Plex. |
+| Existing Windows source installation with the updater | Wait for maintenance to finish, then [update in place](#in-place-updates-for-windows-source-installs). |
+| Older install or standalone executable | [Back up your configuration and migrate](#v187-setup-and-upgrade). |
+
+On the server, run `OPEN_CONTROL_PANEL.bat` to get the panel key. Open [the control panel](http://127.0.0.1:4567/admin) to configure maintenance. Use [the provider URL](http://127.0.0.1:4567/tv) when registering with Plex.
+
+## Choose a maintenance task
+
+| Goal | Control panel action |
+|---|---|
+| Update one series without touching its poster | Tools → Load series → select a match → Update airing info |
+| Add Finished Airing to older titles | Tools → Update all airing tags |
+| Check ongoing titles | Tools → Check active series |
+| Fill gaps in landscape artwork | Tools → Generate missing backgrounds |
+| Choose a frame or preview alternatives | [Background tools](#v187-background-tools) |
+
+> [!WARNING]
+> **Refresh all MAL series** requests a full Plex metadata refresh and can replace posters. **Regenerate all backgrounds** can replace unlocked custom backgrounds. Test on one show before starting a library-wide job.
 
 > [!IMPORTANT]
 > Plex Custom Metadata Providers are still evolving. Some metadata fields may display differently between Plex Web, Plex Desktop, iOS, Android, Apple TV, Android TV, and other Plex clients.
 
 ---
+
+## In-place updates for Windows source installs
+
+Use **Overview → Check GitHub** to compare versions. With maintenance idle, right-click **UPDATE_PROVIDER.bat** and run as administrator. Confirm with Y. No Git installation or manual extraction is needed. The provider must be running from the registered installation folder on port 4567.
+
+The updater trusts this repository's public `provider-updates` branch. Only advance that branch to reviewed builds with higher numeric versions. The updater resolves one commit, stages the listed runtime files, README and updater, checks Python syntax and refuses changed requirements or executable installs. It backs up replaced files under `backup-<version>-*`, restarts the task and attempts rollback if the new version fails its health check. It leaves settings, credentials, history, media and the virtual environment alone. If Windows cannot restart the task, restore the backup files and run INSTALL_AND_START.bat. Protect this folder from untrusted writes because the task runs as SYSTEM.
+
+**Tools** can filter loaded series by title or ID. **Overview** and **Logs** show progress and a stop button. Cancellation waits for the current operation. Scheduled checks keep their next hourly run across restarts. Five consecutive item errors stop the current job.
+
+## v1.8.7 background tools
+
+Enable experimental features in Settings → Advanced. Set the preview batch size to 3–5 and Maximum alternatives to 1–100 (default 5). The cap applies to alternatives the provider tracks in Plex, excluding the current selection. Lowering it does not remove existing images.
+
+The single preview retains the last ten frames per series during the browser session. Use Previous frame and Next frame to revisit a choice. The server verifies the frame against the first episode before applying it. Expired or changed frames require another preview.
+
+**Generate new previews** builds an alternative set without uploading. Use Reroll or enter a timestamp and choose Use time on any candidate. Tick the desired previews and click Apply selected alternatives. **Fill missing alternatives** is the direct upload shortcut up to the batch size. The provider stops at the cap. A failed batch may leave partial uploads.
+
+**Cull series backgrounds** and **Cull library backgrounds** provide read-only estimates. Zero keeps the selection only, higher values also retain the newest tracked alternatives. Untracked artwork is excluded. Individual upload deletion could not be verified, so deletion and automatic replacement are disabled.
+
+Manual previews display warnings for dark, bright, narrow or low-contrast frames. Random generation still filters them.
+
+Under **Settings → Advanced**, enable experimental features and save. Existing maintenance functions remain available with cautions where live verification is pending. New preview and Plex alternatives controls are off by default. The alternative count defaults to three and supports three to five.
+
+In **Tools → Load series**, select one show. With maintenance idle, use **Try another frame** or enter MM:SS or HH:MM:SS and press **Preview timestamp**. This uses the first episode returned by Plex and requires local video access. Only **Apply background** uploads the preview, replacing the current background. Reset preference clears the saved timestamp and cached frame without deleting Plex art.
+
+Timestamps are stored under data by server, library, Plex and MAL IDs. A unique previous match by MAL ID can supply the time after a series is re-added. The provider retries the saved time on the first available episode during regeneration. If unavailable, reset or choose another timestamp. Newly generated video frames also record their times. Images created before v1.8.5 and Plex thumbnail fallbacks have no recorded time. Native Plex refreshes are independent. Use Regenerate background to reapply a saved frame.
+
+**Fill missing alternatives in Plex** is a separate per-series job. Start with a background already selected. For locked backgrounds, confirm the one-time batch. The provider never requests an unlock. Check the selection and lock afterward. The direct shortcut attempts to add visually distinct frames across the middle of the episode, counts known existing alternatives and attempts to restore the initial selection. Plex may temporarily select uploads. Check **Edit → Background** afterward. A failure can leave partial uploads. Bulk regeneration skips existing backgrounds for shows with recorded alternatives to protect selections. A Plex-side choice does not overwrite the provider's timestamp preference.
+
+Completed tasks hide the progress bar. Expand **Skipped series** for reasons on new bulk passes. The current report lasts until the next task. Skip messages are also written to the provider log. Previous runs cannot be reconstructed.
+
+## Series picker
+
+Under Tools, click Load series and type directly in the dropdown. Results narrow immediately by title, MAL ID or Plex ID. Click a result or use the arrow keys and Enter. A sole match is highlighted for Enter. Editing the text clears the selection so actions cannot accidentally target the previous series.
+
+## Maintenance queue
+
+Start one action and select the next while the first is running. Tools, Overview and Logs show the current task and the waiting list. Confirmed jobs run one at a time in submission order, including after a failed job. Up to 50 jobs can wait. Duplicate actions for the same target are rejected. Scheduled checks wait until the worker is idle.
+
+**Remove** drops a waiting task. **Stop current** requests cancellation and advances to the next task. **Stop all** also clears the waiting list. Wait until idle to save settings or update the provider. The queue survives closing the browser but is cleared by a provider restart. The two bulk actions keep their existing resume checkpoints on disk.
+
+## Library maintenance
+
+After upgrading, reload the panel. Under **Settings → Airing updates**, Completed episode display defaults to **Hidden**. Choose **Episode count** with Include progress enabled for a header like `[MAL · 11 episodes]`. Both modes retain the Finished Airing genre when Include airing status is enabled.
+
+1. Run **Tools → Update all airing tags** to update status genres and managed summary headers across matched series. Hidden mode reuses completed history when no final check is pending. Locked fields are skipped. No poster or background is uploaded.
+2. After that finishes, **Regenerate all backgrounds** replaces unlocked series backgrounds, including custom ones, using the first available episode. Leave Backup before refresh enabled to save existing artwork first. Allow disk space for artwork backups and cached frames. Locked backgrounds and shows with no usable image are skipped.
+3. Monitor progress under **Logs**. To resume either interrupted job, run the same action with the same settings. Each successful or skipped series is recorded in the library history database until the pass finishes. Failed series remain eligible for retry. A new run after full success starts from the beginning.
+
+**Refresh all MAL series** is a separate full Plex refresh that can replace posters. Neither of the two operations above requires it.
+
+## v1.8.7 setup and upgrade
+
+The provider still registers at `http://127.0.0.1:4567/tv`. Existing show, season and episode IDs are unchanged. No library-wide rematch is required.
+
+For a fresh install, start at step 2 after extracting the package. For a manual upgrade, follow all steps.
+
+1. Stop the previous scheduled task and back up your existing folder. Extract into a new permanent folder writable only by trusted administrators and SYSTEM. Copy your existing `settings.json` and `config.json`. Keep the entire `data` folder across future upgrades. Do not copy an old executable over the new version.
+2. Run `INSTALL_AND_START.bat` as administrator. A source installation requires 64-bit Python 3.12 and the Windows Python launcher. Allow extra time on first launch for the packaged runtime. Check `/health` for version 1.8.7.
+3. Run `OPEN_CONTROL_PANEL.bat` on the server and enter its displayed key at `http://127.0.0.1:4567/admin`. The root path still serves discovery. The control panel accepts loopback connections only. Keep the provider on a trusted network and do not reverse proxy the administration routes.
+4. For optional maintenance, enter a Plex owner token in Settings, save, then use **Find libraries** to choose a TV library and save again. Plex must be running on this PC. Its default port is 32400. Use **Test connections** and check Logs. Never post credentials, logs or the data folder publicly.
+5. Start with **Tools → Load series**. Test **Update airing info** on one series. To replace an existing low-resolution background, choose **Regenerate background** on that series. Verify the result across clients before enabling automatic tasks.
+
+The panel key is a local secret in `data/panel.key`. Windows encrypts saved API credentials with DPAPI under the running account, normally SYSTEM. Restarting under another account can require re-entry. Environment variables `PLEX_TOKEN` and `TENRAI_KEY` take precedence and are required for authenticated features on non-Windows systems. JSON export excludes credentials. Imported schedules start disabled. Panel saves take effect immediately. Hand-edited JSON requires a restart.
+
+### Airing and metadata options
+
+- `include_airing_status` adds a genre tag and `include_progress` adds a managed summary header. Counts use contiguous dated episodes through today. Missing dates or gaps suppress an uncertain count. Unknown totals display as TBA. Aired counts are independent of files owned and viewing history.
+- `include_broadcast` converts the regular weekly schedule to `broadcast_timezone`, for example `Asia/Bangkok`. This is not a prediction of individual delays.
+- Optional tags include `include_format`, `include_source` and `include_season`. Enable `mark_filler` or `mark_recap` to prefix episode titles. `include_episode_images` supplies episode snapshots. Numeric episode runtimes default to minutes. Switch `episode_duration_unit` to seconds if your upstream uses seconds.
+- `cast_mode` accepts `all`, `main` and `main_first`. `min_favorites` filters by character popularity. Episode credits are optional and can cost one request per episode. Related shows use experimental Plex Similar mappings for MAL relations and recommendations. Plex clients may ignore them.
+- Automatic matching considers exact names and release year. `unapproved_fallback` searches pending entries only when the normal query is empty. Lookups cache up to 512 successful responses for ten minutes. Single episodes can reuse a cached page. Optional Tenrai Server Keys enable the restricted bulk lookup on the official API only.
+
+### Scheduled updates and manual tools
+
+Automatic tasks start disabled. They require a Plex token and one TV library. Only shows carrying this provider's GUID qualify. The first check inventories existing titles, including finished series, using batches of up to 25. It records already completed titles without writing to Plex. Use Update airing info on an individual completed show to populate its tags. The hourly scheduler subsequently checks due titles against persistent SQLite history. Airing titles are due every 24 hours, upcoming every 72 and unknown every 168. A newly completed title receives one last check after 168 hours. Completed titles then leave the queue. Intervals are adjustable and apply when the next due time is calculated.
+
+Airing jobs edit the summary header and status genre directly. They skip locked fields and preserve other genres. They never request a full metadata refresh or write artwork. Turning a setting off stops future scheduled edits to that field. A normal Plex metadata refresh may be needed to remove already imported data. Plex's own maintenance runs independently.
+
+**Check active series** checks active and untracked entries early. **Update airing info** also works on a selected retired title. **Refresh recent episodes** requests the last three added episodes for one show. Full refreshes use Plex's agent and can affect existing artwork. A full library action is restricted to matched MAL shows. Run one maintenance job at a time. Logs show the current session.
+
+### Landscape backgrounds and protection
+
+Enable `include_background` to fill missing backgrounds automatically, or use **Generate missing backgrounds** once. This operation is independent of the airing schedule and can process old titles. Plex's first available episode in server order provides the frame. FFmpeg samples up to five frames in the middle 60%, rejecting dark or flat images and downscaling to fit 3840×2160. Soft subtitles are omitted. Burned-in subtitles cannot be removed. The task account needs read access to media files. Mapped network drives may be unavailable to SYSTEM.
+
+If extraction fails, a wide first-episode thumbnail of at least `thumbnail_min_width` (1280 by default) can be used. Otherwise the provider leaves background art unset and lets Plex choose its own fallback. Set Apple TV details to artwork colours if supported. An actual gradient depends on client behaviour. Portrait posters are never assigned as landscape art. Generated JPEGs persist under `data`. Existing and locked backgrounds are skipped unless you explicitly regenerate.
+
+The backup tool saves current show and season posters, backgrounds, square art and logos when available. `backup_before_refresh` is enabled for show and library refreshes and replacement of existing backgrounds. Restore is manual because Plex refreshes run asynchronously. **Restore artwork** uploads the most recent saved set and can overwrite later choices. Backups stay on disk until manually removed. They cannot protect against unrelated Plex activity or edits made elsewhere.
+
+### Development checks
+
+Run `python -m unittest discover -v` after installing requirements. The tests use simulated Tenrai and Plex responses and a short locally generated video. Test a small Plex library before a production rollout, particularly GUID discovery, artwork locks, episode duration units, completed-series transitions, and tvOS rendering. Windows builds bundle the imageio-ffmpeg executable and timezone data. Review distribution licences before publishing binaries.
 
 ## Features
 
@@ -220,25 +333,22 @@ This can help Plex identify the correct entry during future scans or rematches.
 
 ## Configuration
 
-Run:
-
-```text
-EDIT_SETTINGS.bat
-```
-
-This opens `settings.json` in Notepad.
-
-After changing a setting:
-
-1. Save `settings.json`.
-2. Restart the provider.
-3. Refresh or rematch the affected series in Plex.
-
-Settings are read when the provider starts. Editing the file while the provider is running does not immediately apply the changes.
-
----
+Open **Settings** in the local control panel and save while maintenance is idle. Changes apply immediately. To edit the file directly, run `EDIT_SETTINGS.bat`, save `settings.json` and restart the provider. Use the targeted actions above to update existing library items.
 
 ## Settings reference
+
+### Maintenance and background settings
+
+| Setting | Default | Purpose |
+|---|---|---|
+| `automatic_updates` | `false` | Enable scheduled airing checks after configuring Plex. |
+| `include_airing_status` | `true` | Add a status genre. |
+| `include_progress` | `true` | Add episode progress to the summary. |
+| `completed_episode_display` | `hidden` | Use `episode_count` to retain the final count. |
+| `enable_experimental_features` | `false` | Enable frame previews, alternative uploads and read-only culling reports. |
+| `alternative_background_count` | `3` | Generate 3–5 candidates per batch. |
+| `maximum_alternatives` | `5` | Limit tracked alternatives to 1–100 per series, excluding the selection. |
+| `backup_before_refresh` | `true` | Back up existing artwork before supported replacement operations. |
 
 ### Title and cast settings
 
@@ -297,7 +407,7 @@ The limiter is global and thread-safe, so simultaneous Plex refresh requests sha
 |---|---:|---|---|
 | `include_additional_posters` | `true` | `true`, `false` | Adds additional MAL images to the Plex Poster artwork picker. |
 | `poster_as_square_art` | `true` | `true`, `false` | Makes the default MAL poster available as Plex Square Art. This is particularly useful for current Plex mobile applications. |
-| `include_background` | `false` | `true`, `false` | Enables or disables normal Plex background artwork. Backgrounds are disabled by default so Plex can use its colour-gradient interface. |
+| `include_background` | `false` | `true`, `false` | Enable scheduled generation of missing landscape backgrounds. Requires Plex setup. |
 
 The default artwork mapping is:
 
@@ -328,7 +438,7 @@ The score itself still comes from MyAnimeList.
 
 ---
 
-## Example settings file
+## Example settings file (legacy options, merged with new defaults)
 
 ```json
 {
@@ -430,6 +540,8 @@ This means Japanese actors are preferred, while characters without Japanese cast
 | `MALPlexProvider.exe` | Standalone provider application. |
 | `settings.json` | User configuration file. |
 | `INSTALL_AND_START.bat` | Registers startup, starts the provider, and performs a health check. |
+| `OPEN_CONTROL_PANEL.bat` | Opens local administration and displays the panel key. |
+| `UPDATE_PROVIDER.bat` | Updates Windows source installations only. |
 | `EDIT_SETTINGS.bat` | Opens `settings.json` in Notepad. |
 | `REGISTER_STARTUP.bat` | Registers the Windows Scheduled Task. |
 | `UNREGISTER_STARTUP.bat` | Removes the Windows Scheduled Task. |
@@ -562,7 +674,7 @@ It does not necessarily confirm that Plex has registered the provider correctly 
 ### Requirements
 
 - Windows 10 or Windows 11
-- Python 3
+- 64-bit Python 3.12 and the Windows Python launcher
 - Internet access during dependency installation
 - Plex Media Server with Custom Metadata Provider support
 
@@ -701,7 +813,7 @@ Also verify that another application is not already using port `4567`.
 
 ### Metadata or artwork does not update after changing settings
 
-Settings are loaded only when the provider starts, and Plex may continue using cached metadata or artwork even after the provider has changed what it returns.
+Direct edits to settings.json require a restart, and Plex may continue using cached metadata or artwork even after the provider has changed what it returns.
 
 After editing `settings.json`:
 
@@ -713,15 +825,7 @@ After editing `settings.json`:
 
 If the old metadata or artwork is still present, Plex may not fully replace previously selected images during a normal metadata refresh.
 
-To force a complete metadata reset for that series:
-
-1. Open the series in Plex.
-2. Select **Unmatch**.
-3. Match the series again using your MAL metadata agent.
-4. Allow Plex to download the metadata and artwork again.
-
-> [!IMPORTANT]
-> Plex does not currently provide a way to delete individual cached artwork images from the series artwork picker. Unmatching and matching the series again is the reliable way to reset all metadata and artwork for that series.
+For a background change, first try **Tools → Regenerate background**. Culling reports only estimate which alternatives could be removed. The provider cannot safely delete individual Plex uploads. Unmatching a series can discard custom choices and is unnecessary for a routine update.
 
 For Square Art, also confirm that this setting is enabled:
 
