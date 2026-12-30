@@ -355,7 +355,7 @@ class Provider(unittest.TestCase):
         result = self.client.post("/admin/state", headers=headers, json={})
         self.assertIsInstance(result.json["credentials"]["plex_token"], bool)
         self.assertEqual(
-            self.client.get("/tv").json["MediaProvider"]["version"], "1.8.6"
+            self.client.get("/tv").json["MediaProvider"]["version"], "1.8.7"
         )
 
     def test_scheduler(self):
@@ -489,7 +489,7 @@ class Provider(unittest.TestCase):
 
             p.call.side_effect = restore
             with patch(
-                "artwork.sample", side_effect=[(b"bytes", i, i) for i in range(3)]
+                "artwork.sample", side_effect=[(bytes([i]), i, i) for i in range(3)]
             ):
                 w.alternatives(5, True)
                 w.alternatives(5, True)
@@ -498,6 +498,45 @@ class Provider(unittest.TestCase):
             p.call.assert_called_once_with(
                 "/library/metadata/5/art", "PUT", {"url": "old"}
             )
+
+    def test_limit_and_survey(self):
+        with tempfile.TemporaryDirectory() as folder:
+            w = sync.Manager(app, Path(folder), "fake", "", Mock())
+            p = w.plex = Mock()
+            p.item.return_value = show
+            rows = [
+                dict(ratingKey=k, selected=k == "pick")
+                for k in ("old", "new", "pick", "custom")
+            ]
+            p.container.side_effect = lambda path: dict(
+                machineIdentifier="demo", Metadata=rows
+            )
+            w.connect()
+            path, _ = w.preference(show)
+            w.save_pref(
+                path,
+                dict(
+                    variants={
+                        k: dict(seconds=i) for i, k in enumerate(("old", "new", "pick"))
+                    }
+                ),
+            )
+            for key in (None, 5):
+                self.assertEqual(w.survey(key, 1)["rows"][0]["eligible"], [0])
+                self.assertEqual(w.survey(key, 0)["rows"][0]["eligible"], [0, 1])
+            w.source = Mock(return_value=(9, {}))
+            w.cfg["maximum_alternatives"] = 2
+            with self.assertRaisesRegex(sync.PlexError, "slots left"):
+                w.alternatives(5, True, ["abc"])
+            p.call.assert_not_called()
+            p.upload.assert_not_called()
+            w.cfg["maximum_alternatives"] = 3
+            w.replay = Mock(return_value=(b"new", dict(seconds=15), 42))
+            p.upload.side_effect = lambda *a: rows.append(
+                dict(ratingKey="added", selected=False)
+            )
+            self.assertEqual(w.alternatives(5, True, ["abc"])["added"], 1)
+            self.assertEqual(w.survey(5, 0)["rows"][0]["eligible"], [0, 1, 15])
 
     def test_manual_frame(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -531,6 +570,7 @@ class Provider(unittest.TestCase):
             with self.assertRaises(ValueError):
                 w.studio(5, "preview", 4)
             result = w.studio(5, "preview", 2)
+            w.studio(5, "preview", 1)
             with self.assertRaises(sync.PlexError):
                 w.studio(5, "apply", token="stale")
             p.upload.assert_not_called()

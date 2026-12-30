@@ -1,6 +1,7 @@
 {
   "enable_experimental_features": false,
   "alternative_background_count": 3,
+  "maximum_alternatives": 5,
   "include_airing_status": true,
   "include_progress": true,
   "completed_episode_display": "hidden",

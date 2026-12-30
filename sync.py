@@ -292,7 +292,17 @@ class Manager:
         preview = path.with_suffix(".preview")
         if action == "info":
             return dict(saved=pref.get("saved"), locked=locked(item, "art"))
+        if action == "publish":
+            if (
+                not isinstance(token, list)
+                or not 1 <= len(token) <= self.cfg["alternative_background_count"]
+                or not all(isinstance(x, str) for x in token)
+                or len(set(token)) != len(token)
+            ):
+                raise PlexError("Choose distinct previews")
+            return self.alternatives(key, True, token)
         if action == "reset":
+            pref.pop("history", None)
             for name in ("saved", "preview", "seen"):
                 pref.pop(name, None)
             self.save_pref(path, pref)
@@ -301,7 +311,9 @@ class Manager:
             return dict(saved=None)
         ep, episode = self.source(key)
         if action == "preview":
-            seen = pref.get("seen", [])
+            seen = pref.get("seen", []) + [
+                v["seconds"] for v in pref.get("variants", {}).values()
+            ]
             if "saved" in pref:
                 seen = seen + [pref["saved"]["seconds"]]
             warnings = []
@@ -311,38 +323,83 @@ class Manager:
                 episode=ep,
                 mode="manual" if seconds is not None else "random",
             )
-            preview.write_bytes(raw)
-            pref["preview"] = dict(stamp=stamp, token=hashlib.sha256(raw).hexdigest())
-            pref["seen"] = (seen + [t])[-80:]
+            digest = hashlib.sha256(raw).hexdigest()
+            token = hashlib.sha256(f"{ep}:{t}:{digest}".encode()).hexdigest()
+            history = pref.setdefault("history", {})
+            history.pop(token, None)
+            history[token] = dict(stamp=stamp, digest=digest)
+            while len(history) > 60:
+                del history[next(iter(history))]
+            pref["seen"] = (pref.get("seen", []) + [t])[-500:]
             self.save_pref(path, pref)
             return dict(
                 warnings=warnings,
                 image=base64.b64encode(raw).decode(),
-                **pref["preview"],
+                token=token,
+                stamp=stamp,
             )
         if action != "apply":
             raise PlexError("Invalid action")
-        candidate = pref.get("preview")
-        if (
-            not candidate
-            or candidate["token"] != token
-            or candidate["stamp"]["episode"] != ep
-        ):
-            raise PlexError("Preview changed. Generate a new preview.")
-        raw = preview.read_bytes()
-        if hashlib.sha256(raw).hexdigest() != token:
-            raise PlexError("Preview expired")
+        raw, stamp, _ = self.replay(pref, token, ep, episode)
         if item.get("art") and self.cfg["backup_before_refresh"]:
             self.backup(item)
         self.verify(key, mid)
         self.plex.upload(key, "art", raw)
-        pref["saved"] = pref.pop("preview")["stamp"]
+        pref["saved"] = stamp
         self.save_pref(path, pref)
         path.with_suffix(".jpg").write_bytes(raw)
         preview.unlink(missing_ok=True)
         return dict(saved=pref["saved"])
 
-    def alternatives(self, key, allow_locked=False):
+    def replay(self, pref, token, ep, episode):
+        entry = pref.get("history", {}).get(token) if isinstance(token, str) else None
+        if not entry or entry["stamp"]["episode"] != ep:
+            raise PlexError("Preview expired. Generate another frame.")
+        raw, _, h = artwork.sample(episode, entry["stamp"]["seconds"])
+        if hashlib.sha256(raw).hexdigest() != entry["digest"]:
+            raise PlexError("Source changed. Preview again.")
+        return raw, entry["stamp"], h
+
+    def survey(self, key, keep):
+        self.connect()
+        report = []
+        for path in self.folder.glob("*-*.json"):
+            pair = re.fullmatch(r"(\d+)-(\d+)", path.stem)
+            if not pair or (key and int(pair[1]) != key):
+                continue
+            k, mid = map(int, pair.groups())
+            variants = json.loads(path.read_text()).get("variants", {})
+            if not variants:
+                continue
+            try:
+                item = self.verify(k, mid)
+                c = self.plex.container(f"/library/metadata/{k}/arts")
+                rows = c.get("Metadata") or c.get("Photo") or []
+                selected = [
+                    v["ratingKey"]
+                    for v in rows
+                    if str(v.get("selected")).lower() in ("1", "true")
+                ]
+                if len(selected) != 1:
+                    raise PlexError("Unclear selection")
+                ids = {r.get("ratingKey") for r in rows}
+                old = [
+                    v["seconds"]
+                    for name, v in variants.items()
+                    if name in ids and name != selected[0]
+                ]
+                report.append(
+                    dict(
+                        title=item.get("title", str(k)),
+                        count=len(old),
+                        eligible=old[: max(0, len(old) - keep)],
+                    )
+                )
+            except Exception:
+                report.append(dict(title=f"Plex {k} · unavailable", eligible=[]))
+        return dict(rows=report)
+
+    def alternatives(self, key, allow_locked=False, tokens=None):
         item = self.plex.item(key)
         mid = self.match(item)
         if not mid:
@@ -379,22 +436,50 @@ class Manager:
         if type(count) != int or not 3 <= count <= 5:
             raise PlexError("Choose 3–5 images")
         variants = pref.setdefault("variants", {})
-        created = 0
-        try:
-            for i in range(count):
-                if self.cancelled():
-                    break
-                if sum(k in before for k in variants) >= count:
-                    break
-                old = [v for k, v in variants.items() if k in before]
+        limit = self.cfg["maximum_alternatives"]
+        if type(limit) != int or not 1 <= limit <= 100:
+            raise PlexError("Invalid alternative limit")
+        old = [v for k, v in variants.items() if k in before and k != selected]
+        slots = limit - len(old)
+        if tokens and len(tokens) > slots:
+            raise PlexError(
+                f"Only {max(0,slots)} slots left. Deselect frames or raise the limit."
+            )
+        count = len(tokens) if tokens else min(count - len(old), slots)
+        if count <= 0:
+            self.report(
+                "Alternative set full. Use preview controls or raise the limit."
+            )
+            self.record("skipped")
+            return dict(added=0)
+        candidates = []
+        for i in range(count):
+            if self.cancelled():
+                return
+            if tokens:
+                raw, stamp, h = self.replay(pref, tokens[i], ep, episode)
+                t = stamp["seconds"]
+            else:
                 raw, t, h = artwork.sample(
                     episode,
                     None,
-                    [v["seconds"] for v in old]
+                    [v["seconds"] for v in variants.values()]
+                    + [v[1] for v in candidates]
+                    + pref.get("seen", [])
                     + [pref.get("saved", {}).get("seconds", -99)],
-                    [v["hash"] for v in old],
+                    [v["hash"] for v in variants.values()] + [v[2] for v in candidates],
                     (0.18 + 0.66 * i / count, 0.18 + 0.66 * (i + 1) / count),
                 )
+            if any(v["seconds"] == t for v in variants.values()) or any(
+                v[1] == t or v[0] == raw for v in candidates
+            ):
+                raise PlexError("Duplicate alternative. Replace that candidate.")
+            candidates.append((raw, t, h))
+        created = 0
+        try:
+            for raw, t, h in candidates:
+                if self.cancelled():
+                    break
                 if (
                     locked(self.verify(key, mid), "art")
                     and not allow_locked
@@ -427,6 +512,8 @@ class Manager:
             raise PlexError("Plex changed the background lock. Check Edit in Plex.")
         self.record("changed" if created else "skipped")
         self.report(f"Plex {key} · {created} alternatives added")
+
+        return dict(added=created)
 
     def background(self, item, force, bulk=False):
         key = int(item["ratingKey"])

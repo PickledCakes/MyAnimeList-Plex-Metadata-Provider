@@ -24,6 +24,7 @@ CHOICES = dict(
 )
 RANGES = dict(
     alternative_background_count=(3, 5),
+    maximum_alternatives=(1, 100),
     plex_port=(1, 65535),
     library_id=(0, 2147483647),
     thumbnail_min_width=(320, 3840),
@@ -174,7 +175,14 @@ class Control:
                 abort(403)
             key = data.get("target")
             seconds = data.get("seconds")
-            if (
+            if data.get("mode") == "publish" and data.get("confirm") != "publish":
+                abort(400)
+            if data.get("mode") == "survey":
+                if type(data.get("keep")) != int or not 0 <= data["keep"] <= 100:
+                    abort(400)
+                if key == 0:
+                    key = None
+            if not (key is None and data.get("mode") == "survey") and (
                 type(key) != int
                 or key < 1
                 or (
@@ -193,6 +201,8 @@ class Control:
                     self.secret["tenrai_key"],
                     self.report,
                 )
+                if data.get("mode") == "survey":
+                    return jsonify(worker.survey(key, data["keep"]))
                 return jsonify(
                     worker.studio(key, data.get("mode"), seconds, data.get("token"))
                 )

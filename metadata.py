@@ -12,6 +12,7 @@ STATES = {
 DEFAULTS = dict(
     enable_experimental_features=False,
     alternative_background_count=3,
+    maximum_alternatives=5,
     include_airing_status=True,
     include_progress=True,
     completed_episode_display="hidden",

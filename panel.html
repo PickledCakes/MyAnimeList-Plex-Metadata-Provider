@@ -3,6 +3,7 @@
 *{box-sizing:border-box}body{margin:0;color:#172c32;background:#f4f6f7;font:15px/1.5 system-ui,sans-serif}main,header{max-width:990px;margin:auto;padding:20px}header{display:flex;align-items:center;gap:12px}header b{font-size:18px}mark{background:#184943;color:white;font-weight:800;padding:8px 12px;border-radius:10px}small,p{color:#54686c}small{margin-left:auto}article{background:white;border:1px solid #dce4e5;border-radius:14px;padding:22px;margin-bottom:16px}h1{font-size:26px;margin:0 0 20px;letter-spacing:-.7px}h2{font-size:17px;margin:0 0 12px}p{margin:8px 0 16px}button,input,select{font:inherit;border:1px solid #ccd7d9;border-radius:8px;padding:9px 13px;background:white;color:inherit;max-width:100%}button{cursor:pointer;font-weight:550}button:hover{background:#eef6f4}button.primary,button.active{background:#175e55;color:white;border-color:#175e55}button:disabled{opacity:.45;cursor:default}nav,.actions{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:18px}nav button{border:none;background:none}label{display:flex;align-items:center;justify-content:space-between;gap:10px;border-bottom:1px solid #edf1f2;padding:10px 0}label:last-child{border:none}input[type=checkbox]{width:19px;height:19px;accent-color:#175e55}label input:not([type=checkbox]),label select{width:43%}pre{white-space:pre-wrap;font-size:13px;line-height:2;overflow-wrap:anywhere}#notice{background:#e2f1ec;padding:10px;border-radius:8px;position:sticky;top:5px;margin-bottom:12px}#notice:empty{display:none}#login{max-width:500px;margin:6vh auto}#password{width:100%;margin-bottom:12px}.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}.stats b{font-size:19px;display:block}.bar{position:sticky;bottom:0;padding:14px 0;background:#f4f6f7}code{overflow-wrap:anywhere}@media(max-width:550px){main,header{padding:12px}article{padding:15px}nav button{padding:8px}label{font-size:14px}}
 .taskrow{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:12px}.taskrow h2{margin:0}.taskrow button{font-size:14px;padding:6px 12px}.stop{color:#9e3029;border-color:#e1bdb9}progress{display:block;width:100%;height:14px;accent-color:#175e55;margin-top:12px}.waiting{padding:12px 0 0;border-top:1px solid #ddd;margin-top:14px}
 .picker{position:relative;margin-top:12px}.picker input{width:100%;font-size:16px}.picker input:focus{outline:2px solid #175e55}#series-list{position:absolute;z-index:2;top:calc(100% + 5px);width:100%;max-height:min(35vh,300px);overflow:auto;border:1px solid #ccd7d9;border-radius:9px;background:white;box-shadow:0 8px 24px #172c3220}#series-list>div{padding:10px 14px;overflow-wrap:anywhere}#series-list span{display:block;font-size:12px;color:#54686c}#series-list [role=option]{cursor:pointer}#series-list [role=option]:hover,#series-list [aria-selected=true]{background:#def1ec}
+.still{position:relative;aspect-ratio:16/9;background:#172c32;border-radius:9px;overflow:hidden}.still img{width:100%;height:100%;object-fit:contain}.still.loading img{opacity:.45}.still.loading:after{content:'';position:absolute;left:50%;top:50%;margin:-16px;border:4px solid #ffffff66;border-top-color:white;border-radius:50%;width:24px;height:24px;animation:spin .8s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}.message{height:3em;overflow:auto}.candidates{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(245px,100%),1fr));gap:12px}.candidates input[type=text]{width:100%}details{margin:16px 0}summary{cursor:pointer;font-weight:600}
 </style></head><body><header><mark>M</mark><b>MAL Plex Provider</b><small id="version">Local control panel</small></header><main>
 <div id="notice" role="status"></div>
 <form id="login"><article><h1>Unlock control panel</h1><p>Enter the key in <code>data/panel.key</code> inside the provider folder. It stays in this tab until you reload.</p><input type="password" id="password" autocomplete="off" required aria-label="Panel key"><button class="primary">Unlock</button></article></form>
@@ -99,7 +100,7 @@ x.oninput=x.onchange=()=>{values[k]=typeof v==='boolean'?x.checked:typeof v==='n
 }}
 fields(c,['plex_port','library_id'])
 let advanced=card('Advanced');form.append(advanced)
-fields(advanced,['enable_experimental_features','alternative_background_count'])
+fields(advanced,['enable_experimental_features','alternative_background_count','maximum_alternatives'])
 el(advanced,'p','Experimental · Frame previews and 3–5 alternative images per series require local video access. Save before using Tools.')
 let flag=$('#enable_experimental_features'),amount=$('#alternative_background_count')
 flag.addEventListener('change',()=>amount.disabled=!flag.checked)
@@ -115,7 +116,26 @@ el(bar,'button','Export',{type:'button',onclick:()=>{let a=document.createElemen
 let f=el(bar,'input','',{type:'file',accept:'.json',hidden:true})
 el(bar,'button','Import',{type:'button',onclick:()=>f.click()})
 f.onchange=async()=>{let data=JSON.parse(await f.files[0].text());for(let k of Object.keys(values))if(typeof data[k]===typeof values[k])state.settings[k]=data[k];state.settings.automatic_updates=false;state.settings.include_background=false;dirty=true;render();note('Review imported settings before saving. Scheduled tasks have been switched off.')}
-form.onsubmit=async e=>{e.preventDefault();await api('save',{settings:values,plex_token:credentials.plex_token.value,tenrai_key:credentials.tenrai_key.value});state=await api('state');shows=[];chosen=query='';dirty=false;render();note('Settings saved. Existing Plex items keep their metadata until updated.')}
+form.onsubmit=async e=>{e.preventDefault();await api('save',{settings:values,plex_token:credentials.plex_token.value,tenrai_key:credentials.tenrai_key.value});state=await api('state');shows=[];previews.clear();chosen=query='';dirty=false;render();note('Settings saved. Existing Plex items keep their metadata until updated.')}
+}
+const previews=new Map()
+function cull(parent,id){
+if(!state.settings.enable_experimental_features)return
+let area=el(parent,'details')
+el(area,'summary',id?'Cull series backgrounds · dry run':'Cull library backgrounds · dry run')
+el(area,'p','Read-only estimate for tracked alternatives. The current selection is protected. Set zero to keep only the selection. Plex deletion is unavailable.')
+let keep=el(area,'input','',{type:'number',min:0,max:100,value:0})
+keep.setAttribute('aria-label','Newest alternatives to keep')
+let btn=el(area,'button','Preview culling'),results=el(area,'pre')
+btn.onclick=async()=>{
+if(!keep.reportValidity()||!keep.value)return
+btn.disabled=true
+results.textContent='Checking Plex…'
+try{
+let {rows}=await api('frame',{mode:'survey',target:id,keep:Number(keep.value)})
+results.textContent=rows.reduce((n,r)=>n+r.eligible.length,0)+' candidates · 0 deleted\n'+rows.map(r=>r.title+' · '+r.eligible.length+' candidates').join('\n')
+}catch(e){results.textContent=e.message}finally{btn.disabled=false}
+}
 }
 function studio(parent,id){
 parent.replaceChildren()
@@ -123,45 +143,112 @@ let enabled=state.settings.enable_experimental_features
 el(parent,'h2','Background frames · Experimental')
 if(!enabled){el(parent,'p','Enable experimental features in Settings → Advanced for timestamp previews and Plex alternatives.');return}
 if(!id){el(parent,'p','Select a series to inspect its first available episode.');return}
-let saved=el(parent,'p','Checking saved timestamp…')
-let input=el(parent,'input','',{placeholder:'MM:SS or HH:MM:SS',maxLength:8})
-input.setAttribute('aria-label','Frame timestamp')
+let saved=el(parent,'p','Checking saved timestamp…',{className:'message'})
 let bar=el(parent,'div','',{className:'actions'})
-let preview=el(parent,'div')
-let info=el(parent,'p')
+let input=el(bar,'input','',{placeholder:'MM:SS or HH:MM:SS',maxLength:8})
+input.setAttribute('aria-label','Frame timestamp')
+let box=el(parent,'div','',{className:'still'})
+let caption=el(parent,'p','Choose a timestamp or try another frame.',{className:'message'})
+let controls=el(parent,'div','',{className:'actions'})
+let info=el(parent,'p','',{role:'status',className:'message'})
+let session=previews.get(id)||{list:[],index:-1}
+previews.set(id,session)
 let time=t=>[Math.floor(t/3600),Math.floor(t/60)%60,Math.floor(t)%60].map(x=>String(x).padStart(2,'0')).join(':')
-async function frame(mode,extra={}){
-let controls=parent.querySelectorAll('button')
-controls.forEach(x=>x.disabled=true)
-try{
-if(mode==='preview')preview.replaceChildren()
-info.textContent='Working…'
-let r=await api('frame',{target:id,mode,...extra})
+let current=()=>session.list[session.index]
+function parse(value){
+let t=value.trim()
+if(!/^(?:\d{1,2}:)?[0-5]?\d:[0-5]\d$/.test(t))throw Error('Enter MM:SS or HH:MM:SS.')
+return t.split(':').reduce((a,v)=>a*60+Number(v),0)
+}
+async function busy(fn,slot=box){
+if(parent.dataset.busy==='yes')return
+parent.dataset.busy='yes'
+let buttons=[...parent.querySelectorAll('button,input')].filter(x=>!x.disabled)
+buttons.forEach(x=>x.disabled=true)
+slot.classList.add('loading')
 info.textContent=''
-if(mode==='preview'){
-preview.replaceChildren()
-el(preview,'img','',{src:'data:image/jpeg;base64,'+r.image,alt:'First episode preview',style:'width:100%;border-radius:8px'})
-el(preview,'p','Preview · '+time(r.stamp.seconds)+' · Episode '+r.stamp.episode)
-if(r.warnings?.length)el(preview,'p','⚠ '+r.warnings.join(' · ')+' — you can still apply this frame.')
-el(preview,'button','Apply background',{className:'primary',onclick:()=>{if(confirm('Replace the selected series background and save this timestamp?'))frame('apply',{token:r.token})}})
-}else{
-saved.textContent=r.saved?'Saved · '+time(r.saved.seconds)+' · '+r.saved.mode+' · Episode '+r.saved.episode:'No timestamp saved'
-preview.replaceChildren()
-if(mode==='apply')info.textContent='Applied and saved.'
+try{await fn()}catch(e){info.textContent=e.message}
+finally{buttons.forEach(x=>x.disabled=false);slot.classList.remove('loading');parent.dataset.busy='';update()}
 }
-}catch(e){info.textContent=e.message;saved.textContent=mode==='info'?'Timestamp unavailable':saved.textContent}
-finally{controls.forEach(x=>x.disabled=false)}
+async function imageFor(r){
+let img=new Image()
+img.alt='First episode at '+time(r.stamp.seconds)
+img.src='data:image/jpeg;base64,'+r.image
+await img.decode()
+return img
 }
-el(bar,'button','Preview timestamp',{onclick:()=>{
-let t=input.value.trim()
-if(!/^(?:\d{1,2}:)?[0-5]?\d:[0-5]\d$/.test(t)){info.textContent='Enter MM:SS or HH:MM:SS.';return}
-frame('preview',{seconds:t.split(':').reduce((a,v)=>a*60+Number(v),0)})
+let request=(mode,extra={})=>api('frame',{target:id,mode,...extra})
+function display(r,img){
+box.replaceChildren(img)
+caption.textContent=time(r.stamp.seconds)+' · Episode '+r.stamp.episode+(r.warnings?.length?' · ⚠ '+r.warnings.join(', '):'')
+}
+function update(){
+prev.disabled=session.index<1
+next.disabled=session.index>=session.list.length-1
+apply.disabled=!current()
+}
+function generate(manual){return busy(async()=>{
+let r=await request('preview',manual?{seconds:parse(input.value)}:{})
+let img=await imageFor(r)
+session.list.push(r)
+if(session.list.length>10)session.list.shift()
+session.index=session.list.length-1
+display(r,img)
+})}
+function move(n){busy(async()=>{let r=session.list[session.index+n],img=await imageFor(r);session.index+=n;display(r,img)})}
+function showSaved(r){saved.textContent=r.saved?'Saved · '+time(r.saved.seconds)+' · '+r.saved.mode+' · Episode '+r.saved.episode:'No timestamp saved'}
+el(bar,'button','Preview timestamp',{onclick:()=>generate(true)})
+input.onkeydown=e=>{if(e.key==='Enter')generate(true)}
+el(bar,'button','Reset preference',{onclick:()=>{if(confirm('Forget saved time and preview history? Plex artwork stays unchanged.'))busy(async()=>{showSaved(await request('reset'));session.list=[];session.index=-1;box.replaceChildren();caption.textContent='Preference reset';grid.replaceChildren();slots=[]})}})
+el(bar,'button','Check saved timestamp',{onclick:()=>busy(async()=>showSaved(await request('info')))})
+let prev=el(controls,'button','Previous frame',{onclick:()=>move(-1)})
+let next=el(controls,'button','Next frame',{onclick:()=>move(1)})
+el(controls,'button','Try another frame',{onclick:()=>generate(false)})
+let apply=el(controls,'button','Apply background',{className:'primary',onclick:()=>{if(confirm('Replace this background and save the timestamp?'))busy(async()=>{showSaved(await request('apply',{token:current().token}));info.textContent='Applied and saved.'})}})
+update()
+if(current())busy(async()=>display(current(),await imageFor(current())))
+request('info').then(showSaved).catch(e=>saved.textContent=e.message)
+el(parent,'h2','Plex alternatives')
+el(parent,'p','Preview a new set, replace individual frames and tick the ones to upload. Limit of '+state.settings.maximum_alternatives+' provider alternatives, excluding the current selection. Existing images stay in Plex.')
+let batch=el(parent,'div','',{className:'actions'})
+let grid=el(parent,'div','',{className:'candidates'}),slots=[]
+async function replace(slot,manual){
+slot.box.classList.add('loading')
+try{
+let r=await request('preview',manual?{seconds:parse(slot.input.value)}:{})
+let img=await imageFor(r)
+slot.box.replaceChildren(img)
+slot.r=r
+slot.input.value=time(r.stamp.seconds)
+slot.tick.checked=true
+slot.caption.textContent=time(r.stamp.seconds)+' '+r.warnings.join(', ')
+}finally{slot.box.classList.remove('loading')}
+}
+function makeSlot(){
+let c=el(grid,'div'),slot={box:el(c,'div','',{className:'still'})}
+let l=el(c,'label')
+slot.caption=el(l,'span','Pending')
+slot.tick=el(l,'input','',{type:'checkbox'})
+slot.input=el(c,'input','',{placeholder:'MM:SS',maxLength:8})
+for(let [name,manual] of [['Reroll',false],['Use time',true]])el(c,'button',name,{onclick:()=>busy(()=>replace(slot,manual),slot.box)})
+return slot
+}
+el(batch,'button','Generate new previews',{onclick:()=>{
+if(parent.dataset.busy==='yes')return
+if(!slots.length)slots=Array.from({length:state.settings.alternative_background_count},makeSlot)
+busy(async()=>{for(let slot of slots){if(!grid.isConnected)return;await replace(slot,false)}},grid)
 }})
-el(bar,'button','Try another frame',{onclick:()=>frame('preview')})
-el(bar,'button','Reset preference',{onclick:()=>{if(confirm('Forget the timestamp? Current Plex artwork stays unchanged.'))frame('reset')}})
-el(bar,'button','Check saved timestamp',{onclick:()=>frame('info')})
-el(parent,'p','Plex alternatives are separate. Uploading can temporarily change the selected background. Check Edit → Background afterward.')
-el(parent,'button','Add alternatives in Plex ('+state.settings.alternative_background_count+')',{onclick:async()=>{
+el(batch,'button','Apply selected alternatives',{onclick:()=>busy(async()=>{
+let selected=slots.filter(s=>s.tick.checked&&s.r)
+if(!selected.length)throw Error('Choose at least one preview.')
+let status=await api('art_lock',{target:id})
+if(!confirm((status.locked?'This background is locked. ':'')+'Upload '+selected.length+' alternatives? Plex may change the selection. The provider will try to restore it.'))return
+let result=await request('publish',{token:selected.map(s=>s.r.token),confirm:'publish'})
+selected.forEach(s=>s.tick.checked=false)
+info.textContent=result.added+' alternatives added.'
+},grid)})
+cull(parent,id)
+el(parent,'button','Fill missing alternatives in Plex ('+state.settings.alternative_background_count+')',{onclick:async()=>{
 let status=await api('art_lock',{target:id})
 let job=status.locked?'locked_choices':'alternatives'
 if(!confirm((status.locked?'This background is locked. Allow this one upload batch without unlocking it? ':'Upload alternative frames to Plex? ')+'Plex may change the selection. The provider will try to restore it.'))return
@@ -169,7 +256,6 @@ let r=await api('run',{job,target:id,confirm:job})
 note(r.position?'Queued · '+r.position:'Generating Plex alternatives')
 await refresh()
 }})
-frame('info')
 }
 
 function tools(){
@@ -177,6 +263,7 @@ events()
 let a=card('Library maintenance'),buttons=el(a,'div','',{className:'actions'})
 el(a,'p','⚠ Experimental · Queue, interrupted job recovery, scheduled checks, series picker, backup and restore still need live verification.')
 el(a,'p','Run the same bulk action again to resume after stopping. Refresh all MAL series requests a full Plex refresh and can change posters.')
+cull(a,0)
 let b=card('Selected series')
 let frames=card('Background frames')
 studio(frames,chosen)

@@ -23,11 +23,11 @@ class Updates(TestCase):
                     if fail:
                         switch.side_effect = [None, RuntimeError(), None, None]
                         with self.assertRaises(RuntimeError):
-                            updater.install(stage, "1.8.5", "1.8.6")
-                        self.assertEqual(switch.call_args, call(True, "1.8.5"))
-                    else:
-                        updater.install(stage, "1.8.5", "1.8.6")
+                            updater.install(stage, "1.8.6", "1.8.7")
                         self.assertEqual(switch.call_args, call(True, "1.8.6"))
+                    else:
+                        updater.install(stage, "1.8.6", "1.8.7")
+                        self.assertEqual(switch.call_args, call(True, "1.8.7"))
                 self.assertEqual(
                     (root / "app.py").read_text(), "original" if fail else "new"
                 )
@@ -46,7 +46,7 @@ class Updates(TestCase):
         ):
             updater.stage("test/", Path(temp))
             self.assertEqual(
-                updater.version((Path(temp) / "app.py").read_bytes()), "1.8.6"
+                updater.version((Path(temp) / "app.py").read_bytes()), "1.8.7"
             )
         with patch.object(updater, "get", return_value=b"changed"):
             with self.assertRaises(RuntimeError):
