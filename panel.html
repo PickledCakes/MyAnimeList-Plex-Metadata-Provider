@@ -1,6 +1,7 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MAL Plex Provider</title>
 <style>
 *{box-sizing:border-box}body{margin:0;color:#172c32;background:#f4f6f7;font:15px/1.5 system-ui,sans-serif}main,header{max-width:990px;margin:auto;padding:20px}header{display:flex;align-items:center;gap:12px}header b{font-size:18px}mark{background:#184943;color:white;font-weight:800;padding:8px 12px;border-radius:10px}small,p{color:#54686c}small{margin-left:auto}article{background:white;border:1px solid #dce4e5;border-radius:14px;padding:22px;margin-bottom:16px}h1{font-size:26px;margin:0 0 20px;letter-spacing:-.7px}h2{font-size:17px;margin:0 0 12px}p{margin:8px 0 16px}button,input,select{font:inherit;border:1px solid #ccd7d9;border-radius:8px;padding:9px 13px;background:white;color:inherit;max-width:100%}button{cursor:pointer;font-weight:550}button:hover{background:#eef6f4}button.primary,button.active{background:#175e55;color:white;border-color:#175e55}button:disabled{opacity:.45;cursor:default}nav,.actions{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:18px}nav button{border:none;background:none}label{display:flex;align-items:center;justify-content:space-between;gap:10px;border-bottom:1px solid #edf1f2;padding:10px 0}label:last-child{border:none}input[type=checkbox]{width:19px;height:19px;accent-color:#175e55}label input:not([type=checkbox]),label select{width:43%}pre{white-space:pre-wrap;font-size:13px;line-height:2;overflow-wrap:anywhere}#notice{background:#e2f1ec;padding:10px;border-radius:8px;position:sticky;top:5px;margin-bottom:12px}#notice:empty{display:none}#login{max-width:500px;margin:6vh auto}#password{width:100%;margin-bottom:12px}.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}.stats b{font-size:19px;display:block}.bar{position:sticky;bottom:0;padding:14px 0;background:#f4f6f7}code{overflow-wrap:anywhere}@media(max-width:550px){main,header{padding:12px}article{padding:15px}nav button{padding:8px}label{font-size:14px}}
+.taskrow{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:12px}.taskrow h2{margin:0}.taskrow button{font-size:14px;padding:6px 12px}.stop{color:#9e3029;border-color:#e1bdb9}progress{display:block;width:100%;height:14px;accent-color:#175e55;margin-top:12px}.waiting{padding:12px 0 0;border-top:1px solid #ddd;margin-top:14px}
 </style></head><body><header><mark>M</mark><b>MAL Plex Provider</b><small id="version">Local control panel</small></header><main>
 <div id="notice" role="status"></div>
 <form id="login"><article><h1>Unlock control panel</h1><p>Enter the key in <code>data/panel.key</code> inside the provider folder. It stays in this tab until you reload.</p><input type="password" id="password" autocomplete="off" required aria-label="Panel key"><button class="primary">Unlock</button></article></form>
@@ -12,17 +13,47 @@ let key='',state,tab='Overview',dirty=false
 function el(parent,tag,text='',props={}){const e=document.createElement(tag);e.textContent=text;Object.assign(e,props);parent.append(e);return e}
 async function api(action,data={}){let r=await fetch('/admin/'+action,{method:'POST',headers:{'Content-Type':'application/json','X-Panel-Key':key},body:JSON.stringify(data)});if(!r.ok)throw Error((await r.json().catch(()=>({}))).error||'Check your panel key or reconnect.');return r.json()}
 window.onunhandledrejection=e=>note(e.reason.message)
-$('#login').onsubmit=async e=>{e.preventDefault();key=$('#password').value.trim();state=await api('state');$('#password').value='';$('#login').hidden=true;$('#content').hidden=false;$('#version').textContent='v'+state.version;note('');render();setInterval(async()=>{state=await api('state');if(tab==='Overview'||tab==='Logs')render()},5000)}
+$('#login').onsubmit=async e=>{e.preventDefault();key=$('#password').value.trim();state=await api('state');$('#password').value='';$('#login').hidden=true;$('#content').hidden=false;$('#version').textContent='v'+state.version;note('');render();setInterval(refresh,3000)}
 function card(title){let a=el(page,'article');el(a,'h2',title);return a}
 function label(k){let s=k.replaceAll('_',' ');return s[0].toUpperCase()+s.slice(1)}
-function events(){let a=card('Maintenance activity');if(state.running)el(a,'button','Stop maintenance',{onclick:async()=>{await api('cancel');note('Stop requested')}})
+const names={scheduled:'Scheduled checks',test:'Test connections',update:'Check active series',backfill:'Update all airing tags',backdrops:'Regenerate all backgrounds',missing:'Generate missing backgrounds',library:'Refresh all MAL series',status:'Update airing info',recent:'Refresh recent episodes',backup:'Back up artwork',restore:'Restore artwork',regenerate:'Regenerate background',refresh:'Refresh series'}
+async function refresh(){
+state=await api('state')
+if(tab==='Overview'||tab==='Logs')render()
+if(tab==='Tools')activity($('#activity'))
+}
+function taskName(t){
+let title=shows.find(show=>Number(show.id)===t.target)?.title
+return names[t.job]+(typeof t.target==='number'?' · '+(title||'Plex '+t.target):'')
+}
+function events(){activity(el(page,'article','',{id:'activity'}))}
+function activity(a){
+a.replaceChildren()
+let head=el(a,'div','',{className:'taskrow'}),current=state.current
+el(head,'h2','Maintenance activity')
+if(current){
+let controls=el(head,'div')
+function stop(all){return async()=>{await api('cancel',{id:current.id,all});await refresh()}}
+el(controls,'button',state.stopping?'Stopping…':state.queue.length?'Stop current':'Stop maintenance',{className:'stop',disabled:state.stopping,onclick:stop(false)})
+if(state.queue.length)el(controls,'button','Stop all',{className:'stop',onclick:stop(true)})
+el(a,'b',taskName(current))
+}
 let p=state.progress
 if(p.total){
 el(a,'progress','',{max:p.total,value:p.total-p.remaining})
 el(a,'p',(p.total-p.remaining)+' / '+p.total+' series · '+(p.percent??Math.floor(100*p.resumed/p.total))+'% · '+p.remaining+' remaining'+(state.running&&p.eta_seconds?' · About '+Math.ceil(p.eta_seconds/60)+' min left':'')+(p.resumed?' · '+p.resumed+' from previous run':''))
 }
 el(a,'p',Object.entries(p).filter(([k])=>['changed','failed','processed','skipped'].includes(k)).map(([k,v])=>v+' '+k).join(' · '))
-el(a,'pre',state.events.join('\n')||'No tasks have run since startup.')}
+if(state.queue.length){
+let q=el(a,'div','',{className:'waiting'})
+el(q,'h2','Up next · '+state.queue.length)
+state.queue.forEach((task,i)=>{
+let row=el(q,'div','',{className:'taskrow'})
+el(row,'span',(i+1)+'. '+taskName(task))
+el(row,'button','Remove',{onclick:async()=>{await api('remove',{id:task.id});await refresh()}})
+})
+}
+if(tab!=='Tools')el(a,'pre',state.events.join('\n')||'No tasks have run since startup.')}
 function render(){
 page.replaceChildren();$('nav').replaceChildren()
 for(let t of ['Overview','Settings','Tools','Logs'])el($('nav'),'button',t,{className:tab===t?'active':'',onclick:()=>{if(dirty&&!confirm('Discard unsaved changes?'))return;dirty=false;tab=t;note('');render()}})
@@ -73,6 +104,7 @@ f.onchange=async()=>{let data=JSON.parse(await f.files[0].text());for(let k of O
 form.onsubmit=async e=>{e.preventDefault();await api('save',{settings:values,plex_token:credentials.plex_token.value,tenrai_key:credentials.tenrai_key.value});state=await api('state');shows=[];chosen=query='';dirty=false;render();note('Settings saved. Existing Plex items keep their metadata until updated.')}
 }
 function tools(){
+events()
 let a=card('Library maintenance'),buttons=el(a,'div','',{className:'actions'})
 el(a,'p','Run the same bulk action again to resume after stopping. Refresh all MAL series requests a full Plex refresh and can change posters.')
 let b=card('Selected series')
@@ -96,14 +128,14 @@ el(b,'button','Clear search',{onclick:()=>{search.value='';filter()}})
 filter()
 el(b,'p','Recent episodes refreshes the three most recently added episodes. Restore replaces artwork with the latest saved backup.')
 let single=el(b,'div','',{className:'actions'})
-for(let [job,name] of Object.entries({test:'Test connections',update:'Check active series',backfill:'Update all airing tags',backdrops:'Regenerate all backgrounds',missing:'Generate missing backgrounds',library:'Refresh all MAL series',status:'Update airing info',recent:'Refresh recent episodes',backup:'Back up artwork',restore:'Restore artwork',regenerate:'Regenerate background',refresh:'Refresh series'})){
+for(let [job,name] of Object.entries(names)){
 let group=['backfill','backdrops','test','update','missing','library'].includes(job)
 el(group?buttons:single,'button',name,{onclick:async()=>{
 if(!group&&!select.value)return note('Choose a series first.')
 if(job==='backfill'&&!confirm('Update airing tags and MAL summary headers for every matched series? Locked fields are skipped.'))return
 if(job==='backdrops'&&!confirm('Replace all unlocked series backgrounds, including custom backgrounds? Posters are preserved.'))return
 if(['library','refresh','recent','restore','regenerate'].includes(job)&&!confirm(name+'? This can replace existing metadata or artwork.'))return
-await api('run',{job,target:Number(select.value),confirm:job});note('Task started. See Logs for results.')
+let r=await api('run',{job,target:Number(select.value),confirm:job});note(name+(r.position?' queued · position '+r.position:' started'));await refresh()
 }})}
 }
 </script></body></html>

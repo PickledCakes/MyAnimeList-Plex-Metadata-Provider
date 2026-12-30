@@ -75,6 +75,9 @@ class Control:
         if not self.password:
             raise ValueError("Missing panel key")
         self.lock = threading.Lock()
+        self.guard = threading.Lock()
+        self.pending = deque()
+        self.active = None
         self.events = deque(maxlen=100)
         self.api_log = deque(maxlen=100)
         self.running = ""
@@ -142,6 +145,14 @@ class Control:
         if not isinstance(data, dict):
             abort(400)
         if action == "state":
+            with self.guard:
+                snapshot = dict(
+                    running=self.running,
+                    current=self.active,
+                    queue=list(self.pending),
+                    stopping=self.cancel.is_set(),
+                    progress=self.progress.copy(),
+                )
             return jsonify(
                 version=self.p.VERSION,
                 settings={k: self.p.SETTINGS[k] for k in self.p.DEFAULTS},
@@ -149,20 +160,34 @@ class Control:
                 limits=RANGES,
                 credentials={k: bool(v) for k, v in self.secret.items()},
                 windows=os.name == "nt",
-                running=self.running,
+                **snapshot,
                 last=self.last,
                 events=list(self.events.copy()),
                 api_log=list(self.api_log.copy()),
-                progress=self.progress.copy(),
                 next=min(
                     (v for k, v in self.due.items() if self.p.SETTINGS[k]), default=0
                 ),
             )
+        if action == "remove":
+            with self.guard:
+                for entry in self.pending:
+                    if entry["id"] == data.get("id"):
+                        self.pending.remove(entry)
+                        self.report("Removed from queue: " + entry["job"])
+                        return jsonify(ok=True)
+            return jsonify(error="Task no longer waiting."), 409
         if action == "cancel":
-            if self.running:
-                self.cancel.set()
-                self.report("Stop requested. Waiting for current operation.")
-            return jsonify(ok=True)
+            with self.guard:
+                if (
+                    self.active
+                    and data.get("id", self.active["id"]) == self.active["id"]
+                ):
+                    if data.get("all") is True:
+                        self.pending.clear()
+                    self.cancel.set()
+                    self.report("Stop requested. Waiting for current operation.")
+                    return jsonify(ok=True)
+            return jsonify(error="That task has already ended."), 409
         if action == "version":
             try:
                 return jsonify(available=updater.release()[1])
@@ -197,12 +222,12 @@ class Control:
                 return jsonify(error="Check Plex token, port and TV library."), 502
         if action == "save":
             if not self.lock.acquire(False):
-                self.cancel.set()
-                if not self.lock.acquire(timeout=5):
-                    return (
-                        jsonify(error="Stopping maintenance. Retry Save when idle."),
-                        409,
-                    )
+                return (
+                    jsonify(
+                        error="Wait for the queue to finish or stop maintenance before saving."
+                    ),
+                    409,
+                )
             try:
                 updated = {
                     **self.p.SETTINGS,
@@ -248,8 +273,10 @@ class Control:
         if action == "run":
             job = data.get("job")
             target = data.get("target")
-            if job not in SINGLE | GROUP or (
-                job in SINGLE and (type(target) != int or target < 1)
+            if (
+                not isinstance(job, str)
+                or job not in SINGLE | GROUP
+                or (job in SINGLE and (type(target) != int or target < 1))
             ):
                 abort(400)
             if (
@@ -266,9 +293,15 @@ class Control:
                 and data.get("confirm") != job
             ):
                 abort(400)
-            if not self.launch(job, target if job in SINGLE else None):
-                return jsonify(error="Maintenance already running."), 409
-            return jsonify(ok=True)
+            position = self.launch(job, target if job in SINGLE else None)
+            if position is None:
+                return (
+                    jsonify(
+                        error="Already running or queued, queue full, or settings being saved."
+                    ),
+                    409,
+                )
+            return jsonify(ok=True, position=position)
         abort(404)
 
     def execute(self, job, target):
@@ -296,19 +329,47 @@ class Control:
             self.last = time.strftime("%Y-%m-%d %H:%M")
         except Exception as exc:
             self.report(f"{job} failed ({detail(exc)}). Check connections and library.")
-        finally:
-            self.running = ""
-            self.lock.release()
 
-    def launch(self, job, target=None):
-        if not self.lock.acquire(False):
-            return False
+    def activate(self, entry):
         self.cancel.clear()
         self.progress = {}
-        self.running = job
-        self.report("Starting " + job)
-        threading.Thread(target=self.execute, args=(job, target), daemon=True).start()
-        return True
+        self.active = entry
+        self.running = entry["job"]
+        self.report("Starting " + self.running)
+
+    def drain(self):
+        while True:
+            self.execute(self.active["job"], self.active["target"])
+            with self.guard:
+                if not self.pending:
+                    self.running = ""
+                    self.active = None
+                    self.cancel.clear()
+                    self.lock.release()
+                    return
+                self.activate(self.pending.popleft())
+
+    def launch(self, job, target=None):
+        entry = dict(job=job, target=target, id=secrets.token_hex(8))
+        with self.guard:
+            if self.active:
+                if (
+                    job == "scheduled"
+                    or len(self.pending) >= 50
+                    or any(
+                        task["job"] == job and task["target"] == target
+                        for task in (self.active, *self.pending)
+                    )
+                ):
+                    return None
+                self.pending.append(entry)
+                self.report(f"Queued {job} · position {len(self.pending)}")
+                return len(self.pending)
+            if not self.lock.acquire(False):
+                return None
+            self.activate(entry)
+            threading.Thread(target=self.drain, daemon=True).start()
+            return 0
 
     def scheduler(self):
         while True:
@@ -321,7 +382,7 @@ class Control:
             ):
                 now = time.time()
                 due = {k: bool(s[k] and now >= v) for k, v in self.due.items()}
-                if any(due.values()) and self.launch("scheduled", due):
+                if any(due.values()) and self.launch("scheduled", due) == 0:
                     for k, enabled in due.items():
                         if enabled:
                             self.due[k] = now + 3600

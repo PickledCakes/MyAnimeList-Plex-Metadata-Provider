@@ -137,6 +137,80 @@ class Provider(unittest.TestCase):
             )
             self.assertEqual(response.status_code, 400)
 
+    def test_queue_order(self):
+        import threading
+
+        panel = app.panel
+        gate = threading.Event()
+        calls = []
+
+        def execute(job, target):
+            calls.append((job, target))
+            gate.wait(3)
+
+        def post(action, **data):
+            return self.client.post(
+                "/admin/" + action, json=data, headers={"X-Panel-Key": panel.password}
+            )
+
+        with patch.object(panel, "execute", side_effect=execute):
+            try:
+                self.assertEqual(
+                    post("run", job="backfill", confirm="backfill").json["position"], 0
+                )
+                self.assertEqual(
+                    post("run", job="backdrops", confirm="backdrops").json["position"],
+                    1,
+                )
+                self.assertEqual(
+                    post("run", job="status", target=5).json["position"], 2
+                )
+                self.assertEqual(
+                    post("run", job="backdrops", confirm="backdrops").status_code, 409
+                )
+                self.assertIsNone(panel.launch("scheduled", {}))
+                state = post("state").json
+                self.assertEqual(state["running"], "backfill")
+                self.assertEqual(
+                    [t["job"] for t in state["queue"]], ["backdrops", "status"]
+                )
+                self.assertEqual(
+                    post("remove", id=state["queue"][1]["id"]).status_code, 200
+                )
+                self.assertEqual(post("save", settings={}).status_code, 409)
+                self.assertFalse(panel.cancel.is_set())
+            finally:
+                gate.set()
+                self.assertTrue(panel.lock.acquire(timeout=3))
+                panel.lock.release()
+            self.assertEqual(calls, [("backfill", None), ("backdrops", None)])
+            self.assertFalse(post("state").json["running"])
+
+    def test_queue_stop(self):
+        panel = app.panel
+        for all_jobs in (True, False):
+            calls = []
+
+            def execute(job, target):
+                calls.append((job, target, panel.cancel.is_set()))
+                if job == "update":
+                    panel.cancel.wait(3)
+
+            with patch.object(panel, "execute", side_effect=execute):
+                self.assertEqual(panel.launch("update"), 0)
+                self.assertEqual(panel.launch("status", 55), 1)
+                response = self.client.post(
+                    "/admin/cancel",
+                    headers={"X-Panel-Key": panel.password},
+                    json={"all": all_jobs, "id": panel.active["id"]},
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertTrue(panel.lock.acquire(timeout=4))
+                panel.lock.release()
+                self.assertEqual(len(calls), 1 if all_jobs else 2)
+                if not all_jobs:
+                    self.assertEqual(calls[-1], ("status", 55, False))
+
     def test_progress(self):
         self.assertEqual(
             mal.progress(anime, cfg, lambda: episodes), "10/12 episodes aired"
@@ -280,7 +354,7 @@ class Provider(unittest.TestCase):
         result = self.client.post("/admin/state", headers=headers, json={})
         self.assertIsInstance(result.json["credentials"]["plex_token"], bool)
         self.assertEqual(
-            self.client.get("/tv").json["MediaProvider"]["version"], "1.8.2"
+            self.client.get("/tv").json["MediaProvider"]["version"], "1.8.3"
         )
 
     def test_scheduler(self):

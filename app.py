@@ -20,7 +20,7 @@ from waitress import serve
 
 PROVIDER_ID = "tv.plex.agents.custom.pickledcakes.myanimelist.tv"
 PROVIDER_TITLE = "MyAnimeList via Tenrai"
-VERSION = "1.8.2"
+VERSION = "1.8.3"
 ROOT_PATH = "/tv"
 
 
