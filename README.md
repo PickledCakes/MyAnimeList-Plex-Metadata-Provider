@@ -11,12 +11,20 @@ Metadata is retrieved from MyAnimeList-compatible data supplied through the Tenr
 
 ---
 
-## v1.8.0 setup and upgrade
+## In-place updates for Windows source installs
+
+Use **Overview → Check GitHub** to compare versions. With maintenance idle, right-click **UPDATE_PROVIDER.bat** and run as administrator. Confirm with Y. No Git installation or manual extraction is needed. The provider must be running from the registered installation folder on port 4567.
+
+The updater trusts this repository's public `provider-updates` branch. Only advance that branch to reviewed builds with higher numeric versions. The updater resolves one commit, stages the listed runtime files, README and updater, checks Python syntax and refuses changed requirements or executable installs. It backs up replaced files under `backup-<version>-*`, restarts the task and attempts rollback if the new version fails its health check. It leaves settings, credentials, history, media and the virtual environment alone. If Windows cannot restart the task, restore the backup files and run INSTALL_AND_START.bat. Protect this folder from untrusted writes because the task runs as SYSTEM.
+
+**Tools** can filter loaded series by title or ID. **Overview** and **Logs** show progress and a stop button. Cancellation waits for the current operation. Scheduled checks keep their next hourly run across restarts. Five consecutive item errors stop the current job.
+
+## v1.8.1 setup and upgrade
 
 The provider still registers at `http://127.0.0.1:4567/tv`. Existing show, season and episode IDs are unchanged. No library-wide rematch is required.
 
 1. Stop the previous scheduled task and back up your existing folder. Extract into a new permanent folder writable only by trusted administrators and SYSTEM. Copy your existing `settings.json` and `config.json`. Keep the entire `data` folder across future upgrades. Do not copy an old executable over the new version.
-2. Run `INSTALL_AND_START.bat` as administrator. A source installation requires 64-bit Python 3.12 and the Windows Python launcher. Allow extra time on first launch for the packaged runtime. Check `/health` for version 1.8.0.
+2. Run `INSTALL_AND_START.bat` as administrator. A source installation requires 64-bit Python 3.12 and the Windows Python launcher. Allow extra time on first launch for the packaged runtime. Check `/health` for version 1.8.1.
 3. Run `OPEN_CONTROL_PANEL.bat` on the server and enter its displayed key at `http://127.0.0.1:4567/admin`. The root path still serves discovery. The control panel accepts loopback connections only. Keep the provider on a trusted network and do not reverse proxy the administration routes.
 4. For optional maintenance, enter a Plex owner token in Settings, save, then use **Find libraries** to choose a TV library and save again. Plex must be running on this PC. Its default port is 32400. Use **Test connections** and check Logs. Never post credentials, logs or the data folder publicly.
 5. Start with **Tools → Load series**. Test **Update airing info** on one series. To replace an existing low-resolution background, choose **Regenerate background** on that series. Verify the result across clients before enabling automatic tasks.

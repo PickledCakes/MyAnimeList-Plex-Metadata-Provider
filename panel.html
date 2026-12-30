@@ -7,6 +7,7 @@
 <div id="content" hidden><nav></nav><section></section></div></main>
 <script>
 const $=s=>document.querySelector(s),page=$('section'),note=t=>$('#notice').textContent=t
+let shows=[],query='',chosen='',available=''
 let key='',state,tab='Overview',dirty=false
 function el(parent,tag,text='',props={}){const e=document.createElement(tag);e.textContent=text;Object.assign(e,props);parent.append(e);return e}
 async function api(action,data={}){let r=await fetch('/admin/'+action,{method:'POST',headers:{'Content-Type':'application/json','X-Panel-Key':key},body:JSON.stringify(data)});if(!r.ok)throw Error((await r.json().catch(()=>({}))).error||'Check your panel key or reconnect.');return r.json()}
@@ -14,7 +15,9 @@ window.onunhandledrejection=e=>note(e.reason.message)
 $('#login').onsubmit=async e=>{e.preventDefault();key=$('#password').value.trim();state=await api('state');$('#password').value='';$('#login').hidden=true;$('#content').hidden=false;$('#version').textContent='v'+state.version;note('');render();setInterval(async()=>{state=await api('state');if(tab==='Overview'||tab==='Logs')render()},5000)}
 function card(title){let a=el(page,'article');el(a,'h2',title);return a}
 function label(k){let s=k.replaceAll('_',' ');return s[0].toUpperCase()+s.slice(1)}
-function events(){let a=card('Maintenance activity');el(a,'pre',state.events.join('\n')||'No tasks have run since startup.')}
+function events(){let a=card('Maintenance activity');if(state.running)el(a,'button','Stop maintenance',{onclick:async()=>{await api('cancel');note('Stop requested')}})
+el(a,'p',Object.entries(state.progress).map(([k,v])=>v+' '+k).join(' · '))
+el(a,'pre',state.events.join('\n')||'No tasks have run since startup.')}
 function render(){
 page.replaceChildren();$('nav').replaceChildren()
 for(let t of ['Overview','Settings','Tools','Logs'])el($('nav'),'button',t,{className:tab===t?'active':'',onclick:()=>{if(dirty&&!confirm('Discard unsaved changes?'))return;dirty=false;tab=t;note('');render()}})
@@ -25,6 +28,10 @@ for(let [k,v] of [['Plex token',state.credentials.plex_token?'Configured':'Missi
 let a=card('Automatic maintenance')
 el(a,'p',s.library_id?'TV library '+s.library_id+' · Last completed task '+(state.last||'pending'):'Save your Plex token in Settings, then use Find libraries to choose a TV library.')
 el(a,'p',state.next&&(s.automatic_updates||s.include_background)?'Next library check '+new Date(state.next*1000).toLocaleString():'Scheduled checks need an enabled task, a library and a Plex token.')
+let u=card('Provider updates')
+el(u,'button','Check GitHub',{onclick:async()=>{available=(await api('version')).available;render()}})
+if(available)el(u,'p','Installed v'+state.version+' · GitHub v'+available)
+el(u,'p','Windows source installs only. When maintenance is idle, run UPDATE_PROVIDER.bat as administrator in the provider folder.')
 events()
 }else if(tab==='Logs'){events();el(card('Provider requests'),'pre',state.api_log.join('\n')||'No requests yet.')}
 else if(tab==='Settings')settings()
@@ -58,12 +65,29 @@ el(bar,'button','Export',{type:'button',onclick:()=>{let a=document.createElemen
 let f=el(bar,'input','',{type:'file',accept:'.json',hidden:true})
 el(bar,'button','Import',{type:'button',onclick:()=>f.click()})
 f.onchange=async()=>{let data=JSON.parse(await f.files[0].text());for(let k of Object.keys(values))if(typeof data[k]===typeof values[k])state.settings[k]=data[k];state.settings.automatic_updates=false;state.settings.include_background=false;dirty=true;render();note('Review imported settings before saving. Scheduled tasks have been switched off.')}
-form.onsubmit=async e=>{e.preventDefault();await api('save',{settings:values,plex_token:credentials.plex_token.value,tenrai_key:credentials.tenrai_key.value});state=await api('state');dirty=false;render();note('Settings saved. Existing Plex items keep their metadata until updated.')}
+form.onsubmit=async e=>{e.preventDefault();await api('save',{settings:values,plex_token:credentials.plex_token.value,tenrai_key:credentials.tenrai_key.value});state=await api('state');shows=[];chosen=query='';dirty=false;render();note('Settings saved. Existing Plex items keep their metadata until updated.')}
 }
 function tools(){
 let a=card('Library maintenance'),buttons=el(a,'div','',{className:'actions'})
-let b=card('Selected series'),select=el(b,'select');el(select,'option','Choose a series',{value:''})
-el(b,'button','Load series',{onclick:async()=>{let r=await api('shows');select.length=1;for(let show of r.shows)el(select,'option',show.title,{value:show.id});note(r.shows.length+' matched series')}})
+let b=card('Selected series')
+el(b,'button','Load series',{onclick:async()=>{shows=(await api('shows')).shows;filter();search.focus()}})
+let search=el(b,'input','',{type:'search',placeholder:'Search by title, MAL ID or Plex ID',value:query})
+let count=el(b,'p'),select=el(b,'select')
+function filter(){
+query=search.value
+let q=query.normalize('NFKC').trim().toLowerCase()
+select.replaceChildren()
+el(select,'option','Choose a series',{value:''})
+for(let show of shows)if((show.title+' '+show.mal+' '+show.id).normalize('NFKC').toLowerCase().includes(q))
+el(select,'option',show.title+' · MAL '+show.mal,{value:show.id})
+select.value=chosen
+if(select.selectedIndex<0){chosen='';select.selectedIndex=0}
+count.textContent=(select.length-1)+' of '+shows.length+' series'
+}
+search.oninput=filter
+select.onchange=()=>chosen=select.value
+el(b,'button','Clear search',{onclick:()=>{search.value='';filter()}})
+filter()
 el(b,'p','Recent episodes refreshes the three most recently added episodes. Restore replaces artwork with the latest saved backup.')
 let single=el(b,'div','',{className:'actions'})
 for(let [job,name] of Object.entries({test:'Test connections',update:'Check active series',missing:'Generate missing backgrounds',library:'Refresh all MAL series',status:'Update airing info',recent:'Refresh recent episodes',backup:'Back up artwork',restore:'Restore artwork',regenerate:'Regenerate background',refresh:'Refresh series'})){

@@ -14,6 +14,14 @@ from PIL import Image
 from io import BytesIO
 
 
+class PlexError(RuntimeError):
+    pass
+
+
+def detail(exc):
+    return str(exc) if isinstance(exc, PlexError) else type(exc).__name__
+
+
 class Plex:
     def __init__(self, port, token):
         if not token:
@@ -50,7 +58,7 @@ class Plex:
             ),
         )
         if not 200 <= r.status_code < 300:
-            raise RuntimeError(f"Plex HTTP {r.status_code}")
+            raise PlexError(f"Plex HTTP {r.status_code} {method} {path}")
         return r
 
     def container(self, path, params=None):
@@ -84,7 +92,13 @@ class Plex:
         return self.call(url.split("?")[0]).content
 
     def upload(self, key, field, raw):
-        self.call(f"/library/metadata/{int(key)}/{field}", "POST", body=raw)
+        endpoint = {
+            "art": "arts",
+            "thumb": "posters",
+            "clearLogo": "clearLogos",
+            "squareArt": "squareArts",
+        }[field]
+        self.call(f"/library/metadata/{int(key)}/{endpoint}", "POST", body=raw)
 
 
 def locked(item, field):
@@ -131,14 +145,38 @@ def due_at(status, previous, final_due, settings, now):
 
 
 class Manager:
-    def __init__(self, provider, root, token, key, report):
+    def __init__(
+        self, provider, root, token, key, report, cancelled=lambda: False, progress=None
+    ):
         self.p = provider
         self.cfg = provider.SETTINGS.copy()
         self.root = root
         self.plex = Plex(self.cfg["plex_port"], token)
         self.secret = key
         self.report = report
+        self.cancelled = cancelled
+        self.progress = progress if progress is not None else {}
+        self.streak = 0
+
+        self.stats = dict(processed=0, changed=0, skipped=0, failed=0)
+        self.progress.update(self.stats)
         self.section = int(self.cfg["library_id"])
+
+    def record(self, result):
+        self.stats["processed"] += 1
+        self.stats[result] += 1
+        self.progress.update(self.stats)
+        self.streak = self.streak + 1 if result == "failed" else 0
+
+    def stopped(self):
+        if self.cancelled() or self.streak >= 5:
+            self.report(
+                "Maintenance cancelled"
+                if self.cancelled()
+                else "Stopped after five consecutive errors"
+            )
+            return True
+        return False
 
     def match(self, item):
         m = re.fullmatch(
@@ -157,6 +195,8 @@ class Manager:
 
     def batches(self, ids):
         for offset in range(0, len(ids), 25):
+            if self.cancelled() or self.streak >= 5:
+                return
             group = ids[offset : offset + 25]
             if self.secret and self.p.API_BASE == "https://api.tenrai.org/v1":
                 result = self.p.fetch(
@@ -222,9 +262,10 @@ class Manager:
             first = next(self.plex.rows(f"/library/metadata/{key}/allLeaves"), None)
             if not first:
                 return False
+            self.report(f"First episode for Plex {key}: {first['ratingKey']}")
             episode = self.plex.item(first["ratingKey"])
             raw = artwork.generate(
-                episode, self.plex.binary, self.cfg["thumbnail_min_width"]
+                episode, self.plex.binary, self.cfg["thumbnail_min_width"], self.report
             )
             if not raw:
                 self.report(f"No usable frame for {key}. Leaving background unset.")
@@ -234,6 +275,9 @@ class Manager:
             return False
         if force and current.get("art") and self.cfg["backup_before_refresh"]:
             self.backup(current)
+        if self.cancelled():
+            return False
+        self.report(f"Uploading background for Plex {key}")
         self.plex.upload(key, "art", raw)
         cache.write_bytes(raw)
         return True
@@ -262,13 +306,17 @@ class Manager:
                     f"/library/sections/{self.section}/all", {"type": 2}
                 )
             )
+            titles = {}
             for row in items:
+                if self.stopped():
+                    return
                 mid = self.match(row)
                 if not mid:
                     if target:
                         raise ValueError("Not a MAL series")
                     continue
                 key = int(row["ratingKey"])
+                titles[key] = row.get("title", "")
                 previous, due = known.get(mid, (None, None))
                 if action in ("scheduled", "update", "status") and (
                     action != "scheduled" or self.cfg["automatic_updates"]
@@ -293,6 +341,7 @@ class Manager:
                         continue
                     if action in ("update", "status"):
                         continue
+                    before = count
                     item = self.verify(key, mid)
                     if action in ("scheduled", "missing", "regenerate"):
                         changed = self.background(item, action == "regenerate")
@@ -324,14 +373,22 @@ class Manager:
                                 "PUT",
                             )
                             count += 1
+                    self.record("changed" if count > before else "skipped")
                 except Exception as exc:
+                    self.record("failed")
                     errors += 1
                     self.report(
-                        f"{action} failed for Plex {key} ({type(exc).__name__})"
+                        f"{action} failed for {titles[key]} Plex {key} ({detail(exc)})"
                     )
+            if self.stopped():
+                return
             pending = set(active)
             for anime in self.batches(list(active)):
+                if self.stopped():
+                    return
+                before = count
                 mid = anime["mal_id"]
+                key = active[mid][0]
                 pending.discard(mid)
                 previous, due = known.get(mid, (None, None))
                 try:
@@ -342,6 +399,8 @@ class Manager:
                     for key in (
                         [] if initial_finished and action != "status" else active[mid]
                     ):
+                        if self.cancelled():
+                            return self.stopped()
                         item = self.verify(key, mid)
                         edits = changes(
                             item, anime, self.cfg, lambda: self.p.get_all_episodes(mid)
@@ -359,9 +418,17 @@ class Manager:
                         (mid, status, due_at(status, previous, due, self.cfg, now)),
                     )
                     db.commit()
+                    self.record("changed" if count > before else "skipped")
                 except Exception as exc:
+                    self.record("failed")
                     errors += 1
-                    self.report(f"Update failed for MAL {mid} ({type(exc).__name__})")
+                    self.report(
+                        f"Update failed for {titles[key]} Plex {key} MAL {mid} ({detail(exc)})"
+                    )
+            if self.stopped():
+                return
+            for mid in pending:
+                self.record("failed")
             counts = dict(
                 db.execute("SELECT status,COUNT(*) FROM shows GROUP BY status")
             )

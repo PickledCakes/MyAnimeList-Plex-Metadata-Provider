@@ -64,7 +64,7 @@ def frame(path, seconds):
     ).stdout
 
 
-def generate(episode, thumbnail, minimum):
+def generate(episode, thumbnail, minimum, report=lambda msg: None):
     for media in episode.get("Media", []):
         parts = media.get("Part", [])
         if not parts:
@@ -83,9 +83,17 @@ def generate(episode, thumbnail, minimum):
             try:
                 raw = frame(path, random.uniform(0.2, 0.8) * duration)
                 if result := prepare(raw):
+                    report("Extracted video frame")
                     return result
-            except (OSError, ValueError, subprocess.SubprocessError, ImportError):
-                continue
+            except (
+                OSError,
+                ValueError,
+                subprocess.SubprocessError,
+                ImportError,
+            ) as exc:
+                report(f"Frame extraction failed ({type(exc).__name__})")
+                break
+    report("No usable local frame. Checking first episode thumbnail.")
     if episode.get("thumb"):
         try:
             return prepare(thumbnail(episode["thumb"]), minimum)

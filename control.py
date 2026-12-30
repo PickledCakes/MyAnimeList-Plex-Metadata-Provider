@@ -10,7 +10,8 @@ from collections import deque
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from flask import request, jsonify, abort, Response
-from sync import Manager, Plex
+from sync import Manager, Plex, detail
+import updater
 
 CHOICES = dict(
     title_language=["default", "english", "japanese"],
@@ -76,7 +77,12 @@ class Control:
         self.events = deque(maxlen=100)
         self.api_log = deque(maxlen=100)
         self.running = ""
-        self.next_run = 0
+        self.cancel = threading.Event()
+        self.progress = {}
+        self.schedule = self.root / "schedule.json"
+        self.due = {"automatic_updates": 0, "include_background": 0}
+        if self.schedule.exists():
+            self.due.update(json.loads(self.schedule.read_text()))
         self.last = ""
         self.secret = {}
         self.reload()
@@ -146,8 +152,21 @@ class Control:
                 last=self.last,
                 events=list(self.events.copy()),
                 api_log=list(self.api_log.copy()),
-                next=self.next_run,
+                progress=self.progress.copy(),
+                next=min(
+                    (v for k, v in self.due.items() if self.p.SETTINGS[k]), default=0
+                ),
             )
+        if action == "cancel":
+            if self.running:
+                self.cancel.set()
+                self.report("Stop requested. Waiting for current operation.")
+            return jsonify(ok=True)
+        if action == "version":
+            try:
+                return jsonify(available=updater.release()[1])
+            except Exception:
+                return jsonify(error="Could not check GitHub. Try again later."), 502
         if action == "shows":
             try:
                 s = self.p.SETTINGS
@@ -166,14 +185,23 @@ class Control:
                             self.p.PROVIDER_ID + "://show/mal-show-"
                         ):
                             shows.append(
-                                dict(id=int(row["ratingKey"]), title=row["title"])
+                                dict(
+                                    id=int(row["ratingKey"]),
+                                    title=row["title"],
+                                    mal=row["guid"].split("-")[-1],
+                                )
                             )
                 return jsonify(libraries=libraries, shows=shows)
             except Exception:
                 return jsonify(error="Check Plex token, port and TV library."), 502
         if action == "save":
             if not self.lock.acquire(False):
-                return jsonify(error="Wait for maintenance to finish."), 409
+                self.cancel.set()
+                if not self.lock.acquire(timeout=5):
+                    return (
+                        jsonify(error="Stopping maintenance. Retry Save when idle."),
+                        409,
+                    )
             try:
                 updated = {
                     **self.p.SETTINGS,
@@ -211,7 +239,6 @@ class Control:
                 )
                 self.p.apply_settings(updated)
                 self.report("Settings saved")
-                self.next_run = 0
                 return jsonify(ok=True)
             except (ValueError, TypeError, KeyError):
                 return jsonify(error="Check settings, credentials and timezone."), 400
@@ -244,18 +271,21 @@ class Control:
                 )
                 self.report("Plex available")
             else:
-                Manager(
+                worker = Manager(
                     self.p,
                     self.root,
                     self.secret["plex_token"],
                     self.secret["tenrai_key"],
                     self.report,
-                ).run(job, target)
+                    self.cancel.is_set,
+                    self.progress,
+                )
+                if job == "scheduled":
+                    worker.cfg.update(target)
+                worker.run(job, None if job == "scheduled" else target)
             self.last = time.strftime("%Y-%m-%d %H:%M")
         except Exception as exc:
-            self.report(
-                f"{job} failed ({type(exc).__name__}). Check connections and library."
-            )
+            self.report(f"{job} failed ({detail(exc)}). Check connections and library.")
         finally:
             self.running = ""
             self.lock.release()
@@ -263,6 +293,8 @@ class Control:
     def launch(self, job, target=None):
         if not self.lock.acquire(False):
             return False
+        self.cancel.clear()
+        self.progress = {}
         self.running = job
         self.report("Starting " + job)
         threading.Thread(target=self.execute, args=(job, target), daemon=True).start()
@@ -277,8 +309,13 @@ class Control:
                 and s["library_id"]
                 and self.secret["plex_token"]
             ):
-                if time.time() >= self.next_run and self.launch("scheduled"):
-                    self.next_run = time.time() + 3600
+                now = time.time()
+                due = {k: bool(s[k] and now >= v) for k, v in self.due.items()}
+                if any(due.values()) and self.launch("scheduled", due):
+                    for k, enabled in due.items():
+                        if enabled:
+                            self.due[k] = now + 3600
+                    atomic(self.schedule, json.dumps(self.due).encode())
 
     def start(self):
         threading.Thread(target=self.scheduler, daemon=True).start()

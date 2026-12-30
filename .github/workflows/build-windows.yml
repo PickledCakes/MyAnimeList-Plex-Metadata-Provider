@@ -3,7 +3,7 @@ name: Build Windows release
 on:
   workflow_dispatch:
   push:
-    branches: ['feature/v1.8.0']
+    branches: ['feature/v1.8.1']
     tags:
       - 'v*'
 
@@ -40,9 +40,9 @@ jobs:
               Start-Sleep -Seconds 1
               if ($proc.HasExited) { throw 'Startup failed' }
               try { $health = Invoke-RestMethod http://127.0.0.1:4567/health -TimeoutSec 2 } catch { continue }
-              if ($health.version -eq '1.8.0') { break }
+              if ($health.version -eq '1.8.1') { break }
             }
-            if ($health.version -ne '1.8.0') { throw 'Health check failed' }
+            if ($health.version -ne '1.8.1') { throw 'Health check failed' }
             $panel = Invoke-WebRequest http://127.0.0.1:4567/admin
             if ($panel.Content -notmatch 'Unlock control panel') { throw 'Panel missing' }
           } finally {
