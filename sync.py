@@ -291,7 +291,7 @@ class Manager:
         path, pref = self.preference(item)
         preview = path.with_suffix(".preview")
         if action == "info":
-            return dict(saved=pref.get("saved"))
+            return dict(saved=pref.get("saved"), locked=locked(item, "art"))
         if action == "reset":
             for name in ("saved", "preview", "seen"):
                 pref.pop(name, None)
@@ -304,7 +304,8 @@ class Manager:
             seen = pref.get("seen", [])
             if "saved" in pref:
                 seen = seen + [pref["saved"]["seconds"]]
-            raw, t, _ = artwork.sample(episode, seconds, seen)
+            warnings = []
+            raw, t, _ = artwork.sample(episode, seconds, seen, warnings=warnings)
             stamp = dict(
                 seconds=t,
                 episode=ep,
@@ -314,7 +315,11 @@ class Manager:
             pref["preview"] = dict(stamp=stamp, token=hashlib.sha256(raw).hexdigest())
             pref["seen"] = (seen + [t])[-80:]
             self.save_pref(path, pref)
-            return dict(image=base64.b64encode(raw).decode(), **pref["preview"])
+            return dict(
+                warnings=warnings,
+                image=base64.b64encode(raw).decode(),
+                **pref["preview"],
+            )
         if action != "apply":
             raise PlexError("Invalid action")
         candidate = pref.get("preview")
@@ -337,14 +342,16 @@ class Manager:
         preview.unlink(missing_ok=True)
         return dict(saved=pref["saved"])
 
-    def alternatives(self, key):
+    def alternatives(self, key, allow_locked=False):
         item = self.plex.item(key)
         mid = self.match(item)
         if not mid:
             raise PlexError("Not a matched series")
-        self.verify(key, mid)
-        if locked(item, "art"):
-            raise PlexError("Background locked")
+        item = self.verify(key, mid)
+        if locked(item, "art") and not allow_locked:
+            raise PlexError(
+                "Background locked. Reload the panel and confirm Add alternatives in Plex."
+            )
         path, pref = self.preference(item)
         endpoint = f"/library/metadata/{key}/arts"
 
@@ -388,7 +395,12 @@ class Manager:
                     [v["hash"] for v in old],
                     (0.18 + 0.66 * i / count, 0.18 + 0.66 * (i + 1) / count),
                 )
-                self.verify(key, mid)
+                if (
+                    locked(self.verify(key, mid), "art")
+                    and not allow_locked
+                    and not created
+                ):
+                    raise PlexError("Background lock changed. Retry with confirmation.")
                 self.plex.upload(key, "art", raw)
                 after = choices()
                 added = after.keys() - before.keys()
@@ -411,6 +423,9 @@ class Manager:
                     "true",
                 ):
                     raise PlexError("Check your original background selection in Plex")
+        if locked(item, "art") and not locked(self.verify(key, mid), "art"):
+            raise PlexError("Plex changed the background lock. Check Edit in Plex.")
+        self.record("changed" if created else "skipped")
         self.report(f"Plex {key} · {created} alternatives added")
 
     def background(self, item, force, bulk=False):
@@ -605,8 +620,8 @@ class Manager:
 
     def run(self, action, target=None):
         self.connect()
-        if action == "alternatives":
-            return self.alternatives(target)
+        if action in ("alternatives", "locked_choices"):
+            return self.alternatives(target, action == "locked_choices")
         with closing(sqlite3.connect(self.folder / "history.db")) as db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS shows (id INTEGER PRIMARY KEY,status TEXT,due REAL)"

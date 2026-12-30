@@ -10,7 +10,7 @@ from collections import deque
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from flask import request, jsonify, abort, Response
-from sync import Manager, Plex, detail
+from sync import Manager, Plex, detail, locked
 import updater
 
 CHOICES = dict(
@@ -36,6 +36,7 @@ RANGES = dict(
 )
 SINGLE = {
     "alternatives",
+    "locked_choices",
     "status",
     "refresh",
     "backup",
@@ -153,6 +154,21 @@ class Control:
         data = request.get_json()
         if not isinstance(data, dict):
             abort(400)
+        if action == "art_lock":
+            key = data.get("target")
+            if type(key) != int or key < 1:
+                abort(400)
+            try:
+                item = Plex(
+                    self.p.SETTINGS["plex_port"], self.secret["plex_token"]
+                ).item(key)
+                if str(item.get("librarySectionID")) != str(
+                    self.p.SETTINGS["library_id"]
+                ):
+                    return jsonify(error="Select a series in this library."), 400
+                return jsonify(locked=locked(item, "art"))
+            except Exception as exc:
+                return jsonify(error=detail(exc)), 502
         if action == "frame":
             if not self.p.SETTINGS["enable_experimental_features"]:
                 abort(403)
@@ -185,7 +201,12 @@ class Control:
                     str(exc)
                     if type(exc) == ValueError
                     and str(exc).startswith(
-                        ("Timestamp outside", "No usable distinct", "No readable first")
+                        (
+                            "Frame ",
+                            "Timestamp outside",
+                            "No usable distinct",
+                            "No readable first",
+                        )
                     )
                     else detail(exc)
                 )
@@ -321,7 +342,7 @@ class Control:
         if action == "run":
             job = data.get("job")
             if (
-                job == "alternatives"
+                job in ("alternatives", "locked_choices")
                 and not self.p.SETTINGS["enable_experimental_features"]
             ):
                 abort(403)
@@ -336,6 +357,7 @@ class Control:
                 job
                 in {
                     "alternatives",
+                    "locked_choices",
                     "backfill",
                     "backdrops",
                     "library",
@@ -382,7 +404,7 @@ class Control:
                 worker.run(job, None if job == "scheduled" else target)
             self.last = time.strftime("%Y-%m-%d %H:%M")
         except Exception as exc:
-            self.report(f"{job} failed ({detail(exc)}). Check connections and library.")
+            self.report(f"{job} failed ({detail(exc)}).")
 
     def activate(self, entry):
         self.cancel.clear()
@@ -411,7 +433,11 @@ class Control:
                     job == "scheduled"
                     or len(self.pending) >= 50
                     or any(
-                        task["job"] == job and task["target"] == target
+                        (
+                            task["job"] == job
+                            or {task["job"], job} == {"alternatives", "locked_choices"}
+                        )
+                        and task["target"] == target
                         for task in (self.active, *self.pending)
                     )
                 ):

@@ -8,11 +8,11 @@ from pathlib import Path
 from PIL import Image, ImageStat, ImageOps
 
 
-def prepare(raw, minimum=1):
+def prepare(raw, minimum=1, warnings=None):
     with Image.open(io.BytesIO(raw)) as image:
         if (
             image.width < minimum
-            or image.width / image.height < 1.25
+            or (warnings is None and image.width / image.height < 1.25)
             or image.width * image.height > 40_000_000
         ):
             return None
@@ -20,8 +20,19 @@ def prepare(raw, minimum=1):
         image.thumbnail((3840, 2160))
         sample = image.resize((64, 36)).convert("L")
         stats = ImageStat.Stat(sample)
-        if not 24 < stats.mean[0] < 246 or stats.stddev[0] < 10:
+        issues = []
+        if image.width / image.height < 1.25:
+            issues.append("Narrow aspect ratio")
+        if stats.mean[0] <= 24:
+            issues.append("Very dark")
+        if stats.mean[0] >= 246:
+            issues.append("Very bright")
+        if stats.stddev[0] < 10:
+            issues.append("Low contrast")
+        if warnings is None and issues:
             return None
+        if warnings is not None:
+            warnings.extend(issues)
         output = io.BytesIO()
         image.save(output, "JPEG", quality=94)
         return output.getvalue()
@@ -105,7 +116,9 @@ def generate(episode, thumbnail, minimum, report=lambda msg: None, stamp=None):
     return None
 
 
-def sample(episode, seconds=None, excluded=(), hashes=(), segment=(0.18, 0.84)):
+def sample(
+    episode, seconds=None, excluded=(), hashes=(), segment=(0.18, 0.84), warnings=None
+):
     for media in episode.get("Media", []):
         for part in media.get("Part", [])[:1]:
             path = Path(part.get("file") or "")
@@ -129,7 +142,23 @@ def sample(episode, seconds=None, excluded=(), hashes=(), segment=(0.18, 0.84)):
                     abs(t - x) < min(5, length / 50) for x in excluded
                 ):
                     continue
-                raw = prepare(frame(path, t))
+                try:
+                    raw = prepare(
+                        frame(path, t),
+                        warnings=(
+                            (warnings if warnings is not None else [])
+                            if seconds is not None
+                            else None
+                        ),
+                    )
+                except subprocess.TimeoutExpired:
+                    raise ValueError("Frame extraction timed out.") from None
+                except (OSError, subprocess.SubprocessError):
+                    raise ValueError(
+                        "Frame decoding failed. Try a different timestamp."
+                    ) from None
+                if not raw and seconds is not None:
+                    raise ValueError("Frame exceeds image size limit.")
                 if not raw:
                     continue
                 with Image.open(io.BytesIO(raw)) as im:

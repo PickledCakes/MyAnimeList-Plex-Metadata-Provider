@@ -17,7 +17,7 @@ window.onunhandledrejection=e=>note(e.reason.message)
 $('#login').onsubmit=async e=>{e.preventDefault();key=$('#password').value.trim();state=await api('state');$('#password').value='';$('#login').hidden=true;$('#content').hidden=false;$('#version').textContent='v'+state.version;note('');render();setInterval(refresh,3000)}
 function card(title){let a=el(page,'article');el(a,'h2',title);return a}
 function label(k){let s=k.replaceAll('_',' ');return s[0].toUpperCase()+s.slice(1)}
-const names={alternatives:'Plex background alternatives',scheduled:'Scheduled checks',test:'Test connections',update:'Check active series',backfill:'Update all airing tags',backdrops:'Regenerate all backgrounds',missing:'Generate missing backgrounds',library:'Refresh all MAL series',status:'Update airing info',recent:'Refresh recent episodes',backup:'Back up artwork',restore:'Restore artwork',regenerate:'Regenerate background',refresh:'Refresh series'}
+const names={locked_choices:'Plex background alternatives',alternatives:'Plex background alternatives',scheduled:'Scheduled checks',test:'Test connections',update:'Check active series',backfill:'Update all airing tags',backdrops:'Regenerate all backgrounds',missing:'Generate missing backgrounds',library:'Refresh all MAL series',status:'Update airing info',recent:'Refresh recent episodes',backup:'Back up artwork',restore:'Restore artwork',regenerate:'Regenerate background',refresh:'Refresh series'}
 async function refresh(){
 state=await api('state')
 if(tab==='Overview'||tab==='Logs')render()
@@ -134,6 +134,7 @@ async function frame(mode,extra={}){
 let controls=parent.querySelectorAll('button')
 controls.forEach(x=>x.disabled=true)
 try{
+if(mode==='preview')preview.replaceChildren()
 info.textContent='Working…'
 let r=await api('frame',{target:id,mode,...extra})
 info.textContent=''
@@ -141,6 +142,7 @@ if(mode==='preview'){
 preview.replaceChildren()
 el(preview,'img','',{src:'data:image/jpeg;base64,'+r.image,alt:'First episode preview',style:'width:100%;border-radius:8px'})
 el(preview,'p','Preview · '+time(r.stamp.seconds)+' · Episode '+r.stamp.episode)
+if(r.warnings?.length)el(preview,'p','⚠ '+r.warnings.join(' · ')+' — you can still apply this frame.')
 el(preview,'button','Apply background',{className:'primary',onclick:()=>{if(confirm('Replace the selected series background and save this timestamp?'))frame('apply',{token:r.token})}})
 }else{
 saved.textContent=r.saved?'Saved · '+time(r.saved.seconds)+' · '+r.saved.mode+' · Episode '+r.saved.episode:'No timestamp saved'
@@ -160,8 +162,10 @@ el(bar,'button','Reset preference',{onclick:()=>{if(confirm('Forget the timestam
 el(bar,'button','Check saved timestamp',{onclick:()=>frame('info')})
 el(parent,'p','Plex alternatives are separate. Uploading can temporarily change the selected background. Check Edit → Background afterward.')
 el(parent,'button','Add alternatives in Plex ('+state.settings.alternative_background_count+')',{onclick:async()=>{
-if(!confirm('Upload alternative frames to Plex? The provider will try to restore the current selection.'))return
-let r=await api('run',{job:'alternatives',target:id,confirm:'alternatives'})
+let status=await api('art_lock',{target:id})
+let job=status.locked?'locked_choices':'alternatives'
+if(!confirm((status.locked?'This background is locked. Allow this one upload batch without unlocking it? ':'Upload alternative frames to Plex? ')+'Plex may change the selection. The provider will try to restore it.'))return
+let r=await api('run',{job,target:id,confirm:job})
 note(r.position?'Queued · '+r.position:'Generating Plex alternatives')
 await refresh()
 }})
@@ -252,7 +256,7 @@ else if(shows.length)count.textContent=shows.length+' series loaded'
 el(b,'p','Recent episodes refreshes the three most recently added episodes. Restore replaces artwork with the latest saved backup.')
 let single=el(b,'div','',{className:'actions'})
 for(let [job,name] of Object.entries(names)){
-if(job==="alternatives")continue
+if(job==="alternatives"||job==="locked_choices")continue
 let group=['backfill','backdrops','test','update','missing','library'].includes(job)
 el(group?buttons:single,'button',name+(['recent','missing','backup','restore','library','refresh'].includes(job)?' ⚠':''),{onclick:async()=>{
 if(!group&&!chosen)return note('Choose a series first.')

@@ -355,7 +355,7 @@ class Provider(unittest.TestCase):
         result = self.client.post("/admin/state", headers=headers, json={})
         self.assertIsInstance(result.json["credentials"]["plex_token"], bool)
         self.assertEqual(
-            self.client.get("/tv").json["MediaProvider"]["version"], "1.8.5"
+            self.client.get("/tv").json["MediaProvider"]["version"], "1.8.6"
         )
 
     def test_scheduler(self):
@@ -456,12 +456,23 @@ class Provider(unittest.TestCase):
                 403,
             )
 
+    def test_dark_preview(self):
+        buf = io.BytesIO()
+        Image.new("RGB", (640, 360), "black").save(buf, "PNG")
+        self.assertIsNone(artwork.prepare(buf.getvalue()))
+        warnings = []
+        self.assertTrue(artwork.prepare(buf.getvalue(), warnings=warnings))
+        self.assertIn("Very dark", warnings)
+
     def test_alternative_selection(self):
         with tempfile.TemporaryDirectory() as folder:
             w = sync.Manager(app, Path(folder), "fake", "", Mock())
             w.folder = Path(folder)
             p = w.plex = Mock()
-            p.item.return_value = show
+            p.item.return_value = dict(show, Field=[dict(name="art", locked=True)])
+            with self.assertRaises(sync.PlexError):
+                w.alternatives(5)
+            p.upload.assert_not_called()
             w.source = Mock(return_value=(9, {}))
             choices = [dict(ratingKey="old", selected=True)]
             p.container.side_effect = lambda path: dict(Metadata=choices)
@@ -480,8 +491,8 @@ class Provider(unittest.TestCase):
             with patch(
                 "artwork.sample", side_effect=[(b"bytes", i, i) for i in range(3)]
             ):
-                w.alternatives(5)
-                w.alternatives(5)
+                w.alternatives(5, True)
+                w.alternatives(5, True)
             self.assertTrue(choices[0]["selected"])
             self.assertEqual(p.upload.call_count, 3)
             p.call.assert_called_once_with(
