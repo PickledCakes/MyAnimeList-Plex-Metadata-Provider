@@ -1,6 +1,7 @@
 """Plex writes use the local server's ratingKey, never a provider ratingKey."""
 
 import re
+import base64
 import json
 import time
 import sqlite3
@@ -170,6 +171,12 @@ class Manager:
         self.progress.update(self.stats)
         self.streak = self.streak + 1 if result == "failed" else 0
 
+    def skip(self, key, mid, title, reason):
+        self.report(f"Skipped Plex {key} MAL {mid} · {title} · {reason}")
+        self.progress.setdefault("skips", []).append(
+            f"{title} · Plex {key} · MAL {mid} · {reason}"
+        )
+
     def stopped(self):
         if self.cancelled() or self.streak >= 5:
             self.report(
@@ -253,23 +260,198 @@ class Manager:
                 raise ValueError("Invalid backup")
             self.plex.upload(key, field, (index.parent / name).read_bytes())
 
+    def preference(self, item):
+        path = self.folder / f"{int(item['ratingKey'])}-{self.match(item)}.json"
+        if path.exists():
+            return path, json.loads(path.read_text())
+        matches = list(self.folder.glob(f"*-{self.match(item)}.json"))
+        if len(matches) == 1:
+            saved = json.loads(matches[0].read_text()).get("saved")
+            if saved:
+                return path, {"saved": saved}
+        return path, {}
+
+    def save_pref(self, path, pref):
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(pref))
+        tmp.replace(path)
+
+    def source(self, key):
+        first = next(self.plex.rows(f"/library/metadata/{key}/allLeaves"), None)
+        if not first:
+            raise PlexError("No first episode available")
+        return first["ratingKey"], self.plex.item(first["ratingKey"])
+
+    def studio(self, key, action, seconds=None, token=None):
+        self.connect()
+        item = self.plex.item(key)
+        mid = self.match(item)
+        if not mid or str(item.get("librarySectionID")) != str(self.section):
+            raise PlexError("Select a matched series in this library")
+        path, pref = self.preference(item)
+        preview = path.with_suffix(".preview")
+        if action == "info":
+            return dict(saved=pref.get("saved"))
+        if action == "reset":
+            for name in ("saved", "preview", "seen"):
+                pref.pop(name, None)
+            self.save_pref(path, pref)
+            preview.unlink(missing_ok=True)
+            path.with_suffix(".jpg").unlink(missing_ok=True)
+            return dict(saved=None)
+        ep, episode = self.source(key)
+        if action == "preview":
+            seen = pref.get("seen", [])
+            if "saved" in pref:
+                seen = seen + [pref["saved"]["seconds"]]
+            raw, t, _ = artwork.sample(episode, seconds, seen)
+            stamp = dict(
+                seconds=t,
+                episode=ep,
+                mode="manual" if seconds is not None else "random",
+            )
+            preview.write_bytes(raw)
+            pref["preview"] = dict(stamp=stamp, token=hashlib.sha256(raw).hexdigest())
+            pref["seen"] = (seen + [t])[-80:]
+            self.save_pref(path, pref)
+            return dict(image=base64.b64encode(raw).decode(), **pref["preview"])
+        if action != "apply":
+            raise PlexError("Invalid action")
+        candidate = pref.get("preview")
+        if (
+            not candidate
+            or candidate["token"] != token
+            or candidate["stamp"]["episode"] != ep
+        ):
+            raise PlexError("Preview changed. Generate a new preview.")
+        raw = preview.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != token:
+            raise PlexError("Preview expired")
+        if item.get("art") and self.cfg["backup_before_refresh"]:
+            self.backup(item)
+        self.verify(key, mid)
+        self.plex.upload(key, "art", raw)
+        pref["saved"] = pref.pop("preview")["stamp"]
+        self.save_pref(path, pref)
+        path.with_suffix(".jpg").write_bytes(raw)
+        preview.unlink(missing_ok=True)
+        return dict(saved=pref["saved"])
+
+    def alternatives(self, key):
+        item = self.plex.item(key)
+        mid = self.match(item)
+        if not mid:
+            raise PlexError("Not a matched series")
+        self.verify(key, mid)
+        if locked(item, "art"):
+            raise PlexError("Background locked")
+        path, pref = self.preference(item)
+        endpoint = f"/library/metadata/{key}/arts"
+
+        def choices():
+            c = self.plex.container(endpoint)
+            return {
+                r["ratingKey"]: r
+                for r in (c.get("Metadata") or c.get("Photo") or [])
+                if r.get("ratingKey")
+            }
+
+        before = choices()
+        selected = next(
+            (
+                k
+                for k, v in before.items()
+                if str(v.get("selected")).lower() in ("1", "true")
+            ),
+            None,
+        )
+        if not selected:
+            raise PlexError("Choose a background in Plex first so it can be restored")
+        ep, episode = self.source(key)
+        count = self.cfg["alternative_background_count"]
+        if type(count) != int or not 3 <= count <= 5:
+            raise PlexError("Choose 3–5 images")
+        variants = pref.setdefault("variants", {})
+        created = 0
+        try:
+            for i in range(count):
+                if self.cancelled():
+                    break
+                if sum(k in before for k in variants) >= count:
+                    break
+                old = [v for k, v in variants.items() if k in before]
+                raw, t, h = artwork.sample(
+                    episode,
+                    None,
+                    [v["seconds"] for v in old]
+                    + [pref.get("saved", {}).get("seconds", -99)],
+                    [v["hash"] for v in old],
+                    (0.18 + 0.66 * i / count, 0.18 + 0.66 * (i + 1) / count),
+                )
+                self.verify(key, mid)
+                self.plex.upload(key, "art", raw)
+                after = choices()
+                added = after.keys() - before.keys()
+                if len(added) != 1:
+                    raise PlexError(
+                        "Cannot identify new artwork. Check Plex before retrying."
+                    )
+                variants[added.pop()] = dict(seconds=t, hash=h, episode=ep)
+                self.save_pref(path, pref)
+                before = after
+                created += 1
+        finally:
+            if str(choices().get(selected, {}).get("selected")).lower() not in (
+                "1",
+                "true",
+            ):
+                self.plex.call(endpoint[:-1], "PUT", {"url": selected})
+                if str(choices().get(selected, {}).get("selected")).lower() not in (
+                    "1",
+                    "true",
+                ):
+                    raise PlexError("Check your original background selection in Plex")
+        self.report(f"Plex {key} · {created} alternatives added")
+
     def background(self, item, force, bulk=False):
         key = int(item["ratingKey"])
         if not force and (item.get("art") or locked(item, "art")):
             return False
         cache = self.folder / f"{key}-{self.match(item)}.jpg"
-        if cache.exists() and not force:
+        path, pref = self.preference(item)
+        stamp = {}
+        self.reason = "Existing or locked artwork"
+        if bulk and pref.get("variants") and item.get("art"):
+            self.reason = "Preserved Plex alternative selection"
+            return False
+        if pref.get("saved"):
+            ep, episode = self.source(key)
+            stamp = dict(pref["saved"], episode=ep)
+            try:
+                raw, _, _ = artwork.sample(episode, stamp["seconds"])
+            except ValueError:
+                self.reason = "Saved frame unavailable or outside episode"
+                return False
+        elif cache.exists() and not force:
             raw = cache.read_bytes()
         else:
             first = next(self.plex.rows(f"/library/metadata/{key}/allLeaves"), None)
             if not first:
+                self.reason = "No first episode"
                 return False
             self.report(f"First episode for Plex {key}: {first['ratingKey']}")
             episode = self.plex.item(first["ratingKey"])
             raw = artwork.generate(
-                episode, self.plex.binary, self.cfg["thumbnail_min_width"], self.report
+                episode,
+                self.plex.binary,
+                self.cfg["thumbnail_min_width"],
+                self.report,
+                stamp,
             )
+            if stamp:
+                stamp["episode"] = first["ratingKey"]
             if not raw:
+                self.reason = "No usable frame or thumbnail"
                 self.report(f"No usable frame for {key}. Keeping existing artwork.")
                 return False
         current = self.verify(key, self.match(item))
@@ -283,6 +465,9 @@ class Manager:
             return False
         self.report(f"Uploading background for Plex {key}")
         self.plex.upload(key, "art", raw)
+        if stamp:
+            pref["saved"] = stamp
+            self.save_pref(path, pref)
         cache.write_bytes(raw)
         return True
 
@@ -344,6 +529,7 @@ class Manager:
                 try:
                     item = self.verify(key, mid)
                     if art:
+                        self.reason = "Locked background"
                         changed = not locked(item, "art") and self.background(
                             item, True, bulk=True
                         )
@@ -377,6 +563,13 @@ class Manager:
                         (action, signature, key, mid),
                     )
                     db.commit()
+                    if not changed:
+                        self.skip(
+                            key,
+                            mid,
+                            queue[key, mid],
+                            self.reason if art else "Up to date or fields locked",
+                        )
                     self.record("changed" if changed else "skipped")
                 except Exception as exc:
                     db.rollback()
@@ -400,7 +593,7 @@ class Manager:
             f"{action} complete · {self.stats['changed']} changed · {self.stats['skipped']} skipped · {self.stats['failed']} failed"
         )
 
-    def run(self, action, target=None):
+    def connect(self):
         server = self.plex.container("/")["machineIdentifier"]
         self.folder = (
             self.root
@@ -409,6 +602,11 @@ class Manager:
         self.folder.mkdir(parents=True, exist_ok=True)
         if not self.section:
             raise ValueError("Choose a library")
+
+    def run(self, action, target=None):
+        self.connect()
+        if action == "alternatives":
+            return self.alternatives(target)
         with closing(sqlite3.connect(self.folder / "history.db")) as db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS shows (id INTEGER PRIMARY KEY,status TEXT,due REAL)"
@@ -464,7 +662,10 @@ class Manager:
                     before = count
                     item = self.verify(key, mid)
                     if action in ("scheduled", "missing", "regenerate"):
+                        self.reason = "Existing or locked artwork"
                         changed = self.background(item, action == "regenerate")
+                        if not changed:
+                            self.skip(key, mid, titles[key], self.reason)
                         if not changed and action == "scheduled":
                             (self.folder / f"{key}-{mid}.retry").touch()
                         count += int(changed)

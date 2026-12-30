@@ -19,7 +19,19 @@ The updater trusts this repository's public `provider-updates` branch. Only adva
 
 **Tools** can filter loaded series by title or ID. **Overview** and **Logs** show progress and a stop button. Cancellation waits for the current operation. Scheduled checks keep their next hourly run across restarts. Five consecutive item errors stop the current job.
 
-## v1.8.4 series picker
+## v1.8.5 background tools
+
+Under **Settings → Advanced**, enable experimental features and save. Existing maintenance functions remain available with cautions where live verification is pending. New preview and Plex alternatives controls are off by default. The alternative count defaults to three and supports three to five.
+
+In **Tools → Load series**, select one show. With maintenance idle, use **Try another frame** or enter MM:SS or HH:MM:SS and press **Preview timestamp**. This uses the first episode returned by Plex and requires local video access. Only **Apply background** uploads the preview, replacing the current background. Reset preference clears the saved timestamp and cached frame without deleting Plex art.
+
+Timestamps are stored under data by server, library, Plex and MAL IDs. A unique previous match by MAL ID can supply the time after a series is re-added. The provider retries the saved time on the first available episode during regeneration. If unavailable, reset or choose another timestamp. Newly generated video frames also record their times. Images created before v1.8.5 and Plex thumbnail fallbacks have no recorded time. Native Plex refreshes are independent. Use Regenerate background to reapply a saved frame.
+
+**Add alternatives in Plex** is a separate per-series job. Start with an unlocked background already selected. It attempts to add visually distinct frames across the middle of the episode, counts known existing alternatives and attempts to restore the initial selection. Plex may temporarily select uploads. Check **Edit → Background** afterward. A failure can leave partial uploads. Bulk regeneration skips existing backgrounds for shows with recorded alternatives to protect selections. A Plex-side choice does not overwrite the provider's timestamp preference.
+
+Completed tasks hide the progress bar. Expand **Skipped series** for reasons on new bulk passes. The current report lasts until the next task. Skip messages are also written to the provider log. Previous runs cannot be reconstructed.
+
+## Series picker
 
 Under Tools, click Load series and type directly in the dropdown. Results narrow immediately by title, MAL ID or Plex ID. Click a result or use the arrow keys and Enter. A sole match is highlighted for Enter. Editing the text clears the selection so actions cannot accidentally target the previous series.
 
@@ -39,12 +51,12 @@ After upgrading, reload the panel. Under **Settings → Airing updates**, Comple
 
 **Refresh all MAL series** is a separate full Plex refresh that can replace posters. Neither of the two operations above requires it.
 
-## v1.8.4 setup and upgrade
+## v1.8.5 setup and upgrade
 
 The provider still registers at `http://127.0.0.1:4567/tv`. Existing show, season and episode IDs are unchanged. No library-wide rematch is required.
 
 1. Stop the previous scheduled task and back up your existing folder. Extract into a new permanent folder writable only by trusted administrators and SYSTEM. Copy your existing `settings.json` and `config.json`. Keep the entire `data` folder across future upgrades. Do not copy an old executable over the new version.
-2. Run `INSTALL_AND_START.bat` as administrator. A source installation requires 64-bit Python 3.12 and the Windows Python launcher. Allow extra time on first launch for the packaged runtime. Check `/health` for version 1.8.4.
+2. Run `INSTALL_AND_START.bat` as administrator. A source installation requires 64-bit Python 3.12 and the Windows Python launcher. Allow extra time on first launch for the packaged runtime. Check `/health` for version 1.8.5.
 3. Run `OPEN_CONTROL_PANEL.bat` on the server and enter its displayed key at `http://127.0.0.1:4567/admin`. The root path still serves discovery. The control panel accepts loopback connections only. Keep the provider on a trusted network and do not reverse proxy the administration routes.
 4. For optional maintenance, enter a Plex owner token in Settings, save, then use **Find libraries** to choose a TV library and save again. Plex must be running on this PC. Its default port is 32400. Use **Test connections** and check Logs. Never post credentials, logs or the data folder publicly.
 5. Start with **Tools → Load series**. Test **Update airing info** on one series. To replace an existing low-resolution background, choose **Regenerate background** on that series. Verify the result across clients before enabling automatic tasks.

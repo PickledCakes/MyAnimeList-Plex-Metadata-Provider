@@ -126,6 +126,7 @@ class Provider(unittest.TestCase):
                 w.run("backdrops")
             plex.upload.assert_called_once_with(5, "art", b"image")
             self.assertEqual(w.stats["skipped"], 1)
+            self.assertIn("Locked background", w.progress["skips"][0])
             self.assertEqual(w.stats["changed"], 1)
 
     def test_bulk_confirmation(self):
@@ -354,7 +355,7 @@ class Provider(unittest.TestCase):
         result = self.client.post("/admin/state", headers=headers, json={})
         self.assertIsInstance(result.json["credentials"]["plex_token"], bool)
         self.assertEqual(
-            self.client.get("/tv").json["MediaProvider"]["version"], "1.8.4"
+            self.client.get("/tv").json["MediaProvider"]["version"], "1.8.5"
         )
 
     def test_scheduler(self):
@@ -440,6 +441,100 @@ class Provider(unittest.TestCase):
             worker.backup(dict(show, thumb="/library/metadata/5/thumb/1"))
             worker.restore(show)
             plex.upload.assert_called_once_with(5, "thumb", raw.getvalue())
+
+    def test_disabled_studio(self):
+        for action, data in [
+            ("frame", dict(mode="info", target=5)),
+            ("run", dict(job="alternatives", target=5, confirm="alternatives")),
+        ]:
+            self.assertEqual(
+                self.client.post(
+                    "/admin/" + action,
+                    json=data,
+                    headers={"X-Panel-Key": app.panel.password},
+                ).status_code,
+                403,
+            )
+
+    def test_alternative_selection(self):
+        with tempfile.TemporaryDirectory() as folder:
+            w = sync.Manager(app, Path(folder), "fake", "", Mock())
+            w.folder = Path(folder)
+            p = w.plex = Mock()
+            p.item.return_value = show
+            w.source = Mock(return_value=(9, {}))
+            choices = [dict(ratingKey="old", selected=True)]
+            p.container.side_effect = lambda path: dict(Metadata=choices)
+
+            def upload(*args):
+                choices[-1]["selected"] = False
+                choices.append(dict(ratingKey=str(len(choices)), selected=True))
+
+            p.upload.side_effect = upload
+
+            def restore(path, method, params):
+                for x in choices:
+                    x["selected"] = x["ratingKey"] == params["url"]
+
+            p.call.side_effect = restore
+            with patch(
+                "artwork.sample", side_effect=[(b"bytes", i, i) for i in range(3)]
+            ):
+                w.alternatives(5)
+                w.alternatives(5)
+            self.assertTrue(choices[0]["selected"])
+            self.assertEqual(p.upload.call_count, 3)
+            p.call.assert_called_once_with(
+                "/library/metadata/5/art", "PUT", {"url": "old"}
+            )
+
+    def test_manual_frame(self):
+        with tempfile.TemporaryDirectory() as folder:
+            movie = Path(folder) / "sample video.mp4"
+            subprocess.run(
+                [
+                    get_ffmpeg_exe(),
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=640x360:rate=3",
+                    "-t",
+                    "4",
+                    "-c:v",
+                    "mpeg4",
+                    str(movie),
+                ],
+                check=True,
+            )
+            w = sync.Manager(app, Path(folder), "fake", "", Mock())
+            p = w.plex = Mock()
+            p.container.return_value = dict(machineIdentifier="demo")
+            p.rows.side_effect = lambda path: iter([dict(ratingKey=9)])
+            p.item.side_effect = lambda k: (
+                show
+                if k == 5
+                else dict(Media=[dict(Part=[dict(file=str(movie), duration=4000)])])
+            )
+            with self.assertRaises(ValueError):
+                w.studio(5, "preview", 4)
+            result = w.studio(5, "preview", 2)
+            with self.assertRaises(sync.PlexError):
+                w.studio(5, "apply", token="stale")
+            p.upload.assert_not_called()
+            p.upload.side_effect = RuntimeError()
+            with self.assertRaises(RuntimeError):
+                w.studio(5, "apply", token=result["token"])
+            self.assertIsNone(w.studio(5, "info")["saved"])
+            p.upload.side_effect = None
+            w.studio(5, "apply", token=result["token"])
+            self.assertEqual(w.studio(5, "info")["saved"]["seconds"], 2)
+            original = p.upload.call_args
+            w.background(show, True, True)
+            self.assertEqual(p.upload.call_args, original)
+            w.studio(5, "reset")
+            self.assertIsNone(w.studio(5, "info")["saved"])
 
     def test_background(self):
         with tempfile.TemporaryDirectory() as folder:

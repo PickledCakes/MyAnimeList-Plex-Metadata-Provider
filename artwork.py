@@ -64,7 +64,7 @@ def frame(path, seconds):
     ).stdout
 
 
-def generate(episode, thumbnail, minimum, report=lambda msg: None):
+def generate(episode, thumbnail, minimum, report=lambda msg: None, stamp=None):
     for media in episode.get("Media", []):
         parts = media.get("Part", [])
         if not parts:
@@ -81,9 +81,12 @@ def generate(episode, thumbnail, minimum, report=lambda msg: None):
             continue
         for _ in range(5):
             try:
-                raw = frame(path, random.uniform(0.2, 0.8) * duration)
+                seconds = round(random.uniform(0.2, 0.8) * duration, 3)
+                raw = frame(path, seconds)
                 if result := prepare(raw):
                     report("Extracted video frame")
+                    if stamp is not None:
+                        stamp.update(seconds=seconds, mode="random")
                     return result
             except (
                 OSError,
@@ -100,3 +103,47 @@ def generate(episode, thumbnail, minimum, report=lambda msg: None):
         except (OSError, ValueError):
             pass
     return None
+
+
+def sample(episode, seconds=None, excluded=(), hashes=(), segment=(0.18, 0.84)):
+    for media in episode.get("Media", []):
+        for part in media.get("Part", [])[:1]:
+            path = Path(part.get("file") or "")
+            length = (
+                part.get("duration")
+                or media.get("duration")
+                or episode.get("duration")
+                or 0
+            ) / 1000
+            if not length or not path.is_absolute() or not path.is_file():
+                continue
+            if seconds is not None and not 0 <= seconds < length:
+                raise ValueError("Timestamp outside the first episode.")
+            for _ in range(8 if seconds is None else 1):
+                t = (
+                    seconds
+                    if seconds is not None
+                    else int(length * random.uniform(*segment))
+                )
+                if seconds is None and any(
+                    abs(t - x) < min(5, length / 50) for x in excluded
+                ):
+                    continue
+                raw = prepare(frame(path, t))
+                if not raw:
+                    continue
+                with Image.open(io.BytesIO(raw)) as im:
+                    pixels = list(im.convert("L").resize((9, 8)).tobytes())
+                fingerprint = int(
+                    "".join(
+                        str(int(a > b))
+                        for i, (a, b) in enumerate(zip(pixels, pixels[1:]))
+                        if i % 9 != 8
+                    ),
+                    2,
+                )
+                if any((fingerprint ^ h).bit_count() < 9 for h in hashes):
+                    continue
+                return raw, t, fingerprint
+            raise ValueError("No usable distinct frame. Try another timestamp.")
+    raise ValueError("No readable first episode with duration.")

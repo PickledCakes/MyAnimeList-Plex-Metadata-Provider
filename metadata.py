@@ -10,6 +10,8 @@ STATES = {
     "not yet aired": "Not Yet Aired",
 }
 DEFAULTS = dict(
+    enable_experimental_features=False,
+    alternative_background_count=3,
     include_airing_status=True,
     include_progress=True,
     completed_episode_display="hidden",

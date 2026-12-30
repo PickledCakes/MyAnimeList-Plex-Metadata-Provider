@@ -23,6 +23,7 @@ CHOICES = dict(
     episode_duration_unit=["minutes", "seconds"],
 )
 RANGES = dict(
+    alternative_background_count=(3, 5),
     plex_port=(1, 65535),
     library_id=(0, 2147483647),
     thumbnail_min_width=(320, 3840),
@@ -33,7 +34,15 @@ RANGES = dict(
     tenrai_retry_default_seconds=(1, 300),
     tenrai_retry_forbidden_seconds=(1, 600),
 )
-SINGLE = {"status", "refresh", "backup", "restore", "recent", "regenerate"}
+SINGLE = {
+    "alternatives",
+    "status",
+    "refresh",
+    "backup",
+    "restore",
+    "recent",
+    "regenerate",
+}
 GROUP = {"backfill", "backdrops", "update", "library", "missing", "test"}
 
 
@@ -129,7 +138,7 @@ class Control:
                 "Cache-Control": "no-store",
                 "X-Frame-Options": "DENY",
                 "Referrer-Policy": "no-referrer",
-                "Content-Security-Policy": "default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+                "Content-Security-Policy": "default-src 'none'; img-src data:; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
             },
         )
 
@@ -144,6 +153,45 @@ class Control:
         data = request.get_json()
         if not isinstance(data, dict):
             abort(400)
+        if action == "frame":
+            if not self.p.SETTINGS["enable_experimental_features"]:
+                abort(403)
+            key = data.get("target")
+            seconds = data.get("seconds")
+            if (
+                type(key) != int
+                or key < 1
+                or (
+                    seconds is not None
+                    and (type(seconds) != int or seconds < 0 or seconds > 359999)
+                )
+            ):
+                abort(400)
+            if not self.lock.acquire(False):
+                return jsonify(error="Wait for maintenance to finish."), 409
+            try:
+                worker = Manager(
+                    self.p,
+                    self.root,
+                    self.secret["plex_token"],
+                    self.secret["tenrai_key"],
+                    self.report,
+                )
+                return jsonify(
+                    worker.studio(key, data.get("mode"), seconds, data.get("token"))
+                )
+            except Exception as exc:
+                msg = (
+                    str(exc)
+                    if type(exc) == ValueError
+                    and str(exc).startswith(
+                        ("Timestamp outside", "No usable distinct", "No readable first")
+                    )
+                    else detail(exc)
+                )
+                return jsonify(error=msg), 400
+            finally:
+                self.lock.release()
         if action == "state":
             with self.guard:
                 snapshot = dict(
@@ -272,6 +320,11 @@ class Control:
                 self.lock.release()
         if action == "run":
             job = data.get("job")
+            if (
+                job == "alternatives"
+                and not self.p.SETTINGS["enable_experimental_features"]
+            ):
+                abort(403)
             target = data.get("target")
             if (
                 not isinstance(job, str)
@@ -282,6 +335,7 @@ class Control:
             if (
                 job
                 in {
+                    "alternatives",
                     "backfill",
                     "backdrops",
                     "library",
